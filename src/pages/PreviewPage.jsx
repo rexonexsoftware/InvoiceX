@@ -4,6 +4,7 @@ import { useDocument } from '../context/DocumentContext';
 import InvoiceMockup from '../components/InvoiceMockup';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import { downloadAsPDF, downloadAsImage } from '../utils/exportUtils';
 import { 
   ArrowLeft, 
   Settings2, 
@@ -92,174 +93,19 @@ export default function PreviewPage() {
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  // 1. Download PNG / JPG using HTML5 Canvas drawing!
-  const downloadAsImage = (format) => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 900;
-    canvas.height = 1270; // aspect A4
-    const ctx = canvas.getContext('2d');
+  // 1. Download PDF using html2canvas & jsPDF!
+  const handleDownloadPDF = () => {
+    const element = document.getElementById('invoice-mockup-printable');
+    const filename = details.number ? `${details.number}.pdf` : 'document.pdf';
+    downloadAsPDF(element, filename);
+    setDropdownOpen(false);
+  };
 
-    // Fill background
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // Accent theme color
-    const accentColor = '#007BFF';
-
-    // Draw header strip
-    ctx.fillStyle = accentColor;
-    ctx.fillRect(0, 0, canvas.width, 15);
-
-    // Draw branding IX logo
-    ctx.fillStyle = accentColor;
-    ctx.beginPath();
-    ctx.roundRect(50, 50, 45, 45, 8);
-    ctx.fill();
-    
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = 'bold 20px sans-serif';
-    ctx.fillText('IX', 60, 80);
-
-    ctx.fillStyle = '#111827';
-    ctx.font = 'bold 24px sans-serif';
-    ctx.fillText('INVOICEX', 110, 80);
-
-    // Draw Title
-    ctx.fillStyle = accentColor;
-    ctx.textAlign = 'right';
-    ctx.font = 'bold 28px sans-serif';
-    ctx.fillText(details.docType === 'invoice' ? 'INVOICE' : 'QUOTATION', 850, 80);
-
-    // Draw Doc metadata
-    ctx.fillStyle = '#6B7280';
-    ctx.font = 'normal 13px sans-serif';
-    ctx.fillText(`Number: ${details.number}`, 850, 110);
-    ctx.fillText(`Date: ${details.date}`, 850, 130);
-    ctx.fillText(`Due Date: ${details.dueDate}`, 850, 150);
-
-    // Draw Address labels
-    ctx.textAlign = 'left';
-    ctx.fillStyle = accentColor;
-    ctx.font = 'bold 14px sans-serif';
-    ctx.fillText('FROM:', 50, 200);
-    ctx.fillText('TO:', 480, 200);
-
-    // Draw Addresses
-    ctx.fillStyle = '#111827';
-    ctx.font = 'bold 16px sans-serif';
-    ctx.fillText(company.name, 50, 225);
-    ctx.fillText(client.name, 480, 225);
-
-    ctx.fillStyle = '#4B5563';
-    ctx.font = 'normal 13px sans-serif';
-    ctx.fillText(company.address, 50, 245);
-    ctx.fillText(client.companyName || '', 480, 245);
-    ctx.fillText(client.address, 480, 265);
-
-    // Phone / Emails
-    ctx.fillText(`Phone: ${company.phone}`, 50, 310);
-    ctx.fillText(`Email: ${company.email}`, 50, 330);
-    ctx.fillText(`Phone: ${client.phone}`, 480, 310);
-    ctx.fillText(`Email: ${client.email}`, 480, 330);
-
-    // Draw table border
-    ctx.fillStyle = '#F3F4F6';
-    ctx.fillRect(50, 380, 800, 35);
-    
-    ctx.fillStyle = '#374151';
-    ctx.font = 'bold 13px sans-serif';
-    ctx.fillText('#', 65, 402);
-    ctx.fillText('Item Description', 100, 402);
-    ctx.textAlign = 'right';
-    ctx.fillText('Qty', 550, 402);
-    ctx.fillText('Rate', 680, 402);
-    ctx.fillText('Amount', 830, 402);
-
-    let currentY = 445;
-    items.forEach((item, idx) => {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#4B5563';
-      ctx.font = 'normal 13px sans-serif';
-      ctx.fillText(idx + 1, 65, currentY);
-      
-      ctx.fillStyle = '#111827';
-      ctx.font = 'bold 13px sans-serif';
-      ctx.fillText(item.name, 100, currentY);
-      ctx.fillStyle = '#6B7280';
-      ctx.font = 'normal 11px sans-serif';
-      ctx.fillText(item.description, 100, currentY + 18);
-
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#111827';
-      ctx.font = 'bold 13px sans-serif';
-      ctx.fillText(item.quantity, 550, currentY);
-      ctx.fillText(`${details.currency} ${item.price.toLocaleString()}`, 680, currentY);
-      ctx.fillText(`${details.currency} ${(item.quantity * item.price).toLocaleString()}`, 830, currentY);
-
-      // Draw underline
-      ctx.strokeStyle = '#E5E7EB';
-      ctx.beginPath();
-      ctx.moveTo(50, currentY + 30);
-      ctx.lineTo(850, currentY + 30);
-      ctx.stroke();
-
-      currentY += 50;
-    });
-
-    // Draw totals summary
-    currentY += 20;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#9CA3AF';
-    ctx.font = 'bold 11px sans-serif';
-    ctx.fillText('NOTES & TERMS', 50, currentY);
-    ctx.fillStyle = '#4B5563';
-    ctx.font = 'normal 11px sans-serif';
-    ctx.fillText(notes, 50, currentY + 20);
-    ctx.fillText(terms, 50, currentY + 45);
-
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#4B5563';
-    ctx.font = 'semibold 13px sans-serif';
-    ctx.fillText('Subtotal:', 680, currentY);
-    ctx.fillText(`${details.currency} ${totals.subtotal.toLocaleString()}`, 830, currentY);
-
-    ctx.fillText('Tax amount:', 680, currentY + 25);
-    ctx.fillText(`${details.currency} ${totals.taxAmount.toLocaleString()}`, 830, currentY + 25);
-
-    if (totals.discountAmount > 0) {
-      ctx.fillStyle = '#10B981';
-      ctx.fillText(`Discount (${details.discount}%):`, 680, currentY + 50);
-      ctx.fillText(`-${details.currency} ${totals.discountAmount.toLocaleString()}`, 830, currentY + 50);
-      currentY += 25;
-    }
-
-    ctx.fillStyle = '#111827';
-    ctx.font = 'bold 16px sans-serif';
-    ctx.fillText('GRAND TOTAL:', 680, currentY + 60);
-    ctx.fillText(`${details.currency} ${totals.grandTotal.toLocaleString()}`, 830, currentY + 60);
-
-    // Draw signature
-    currentY += 120;
-    ctx.strokeStyle = '#D1D5DB';
-    ctx.beginPath();
-    ctx.moveTo(650, currentY);
-    ctx.lineTo(830, currentY);
-    ctx.stroke();
-    
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#111827';
-    ctx.font = 'italic bold 15px Georgia, serif';
-    ctx.fillText(signature, 740, currentY - 8);
-    ctx.fillStyle = '#9CA3AF';
-    ctx.font = 'bold 10px sans-serif';
-    ctx.fillText('AUTHORIZED SIGNATORY', 740, currentY + 15);
-
-    // Trigger download link
-    const dataUrl = canvas.toDataURL(format === 'png' ? 'image/png' : 'image/jpeg');
-    const link = document.createElement('a');
-    link.download = `${details.number}.${format}`;
-    link.href = dataUrl;
-    link.click();
+  // 2. Download PNG / JPG using html2canvas!
+  const handleDownloadImage = (format) => {
+    const element = document.getElementById('invoice-mockup-printable');
+    const filename = details.number || 'document';
+    downloadAsImage(element, filename, format);
     setDropdownOpen(false);
   };
 
@@ -470,21 +316,21 @@ export default function PreviewPage() {
               {dropdownOpen && (
                 <div className="absolute right-0 mt-2 w-48 bg-white border border-slate-200 rounded-xl shadow-xl z-50 text-left overflow-hidden">
                   <button
-                    onClick={handlePrint}
+                    onClick={handleDownloadPDF}
                     className="w-full text-left px-4.5 py-2.5 hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center justify-between cursor-pointer"
                   >
                     <span>PDF Format</span>
                     <ArrowUpRight className="w-3 h-3 text-slate-400" />
                   </button>
                   <button
-                    onClick={() => downloadAsImage('png')}
+                    onClick={() => handleDownloadImage('png')}
                     className="w-full text-left px-4.5 py-2.5 hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center justify-between cursor-pointer"
                   >
                     <span>PNG Image</span>
                     <ArrowUpRight className="w-3 h-3 text-slate-400" />
                   </button>
                   <button
-                    onClick={() => downloadAsImage('jpg')}
+                    onClick={() => handleDownloadImage('jpg')}
                     className="w-full text-left px-4.5 py-2.5 hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center justify-between cursor-pointer"
                   >
                     <span>JPG Image</span>
