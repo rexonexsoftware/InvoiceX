@@ -1,0 +1,80 @@
+import React from 'react';
+import { Clock, ShieldCheck, Heart, Award, Cpu, Smartphone } from 'lucide-react';
+
+export default function WhyInvoicex() {
+  const points = [
+    {
+      title: 'Save Time',
+      description: 'Automate recurring invoices, tax calculations, and reminder emails to focus on growing your business.',
+      icon: <Clock className="w-5 h-5 text-brand-blue" />
+    },
+    {
+      title: 'Professional Branding',
+      description: 'Strengthen client trust with highly polished invoices that match your brand fonts, colors, and logos.',
+      icon: <Award className="w-5 h-5 text-brand-cyan" />
+    },
+    {
+      title: 'Unlimited Invoices',
+      description: 'Generate as many invoices and estimates as you need, without arbitrary transaction limits or lockouts.',
+      icon: <Heart className="w-5 h-5 text-brand-mint" />
+    },
+    {
+      title: 'Easy PDF Export',
+      description: 'Generate localized, pixel-perfect PDFs formatted to print or share instantly with standard document sizes.',
+      icon: <Cpu className="w-5 h-5 text-purple-500" />
+    },
+    {
+      title: 'Secure Cloud Storage',
+      description: 'Relax knowing that all client accounts, catalogs, and transaction folders are fully encrypted in real-time.',
+      icon: <ShieldCheck className="w-5 h-5 text-emerald-500" />
+    },
+    {
+      title: 'Works on Desktop & Mobile',
+      description: 'Review billing states, draft quotes on the fly, or download records from any device, anywhere.',
+      icon: <Smartphone className="w-5 h-5 text-pink-500" />
+    }
+  ];
+
+  return (
+    <section id="why-choose-invoicex" className="w-full py-24 bg-white border-t border-slate-100 transition-colors">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        
+        {/* Section Title */}
+        <div className="text-center max-w-3xl mx-auto mb-20">
+          <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-950 tracking-tight mb-4">
+            Why Choose INVOICEX
+          </h2>
+          <p className="text-base sm:text-lg text-slate-600">
+            Why choose INVOICEX over legacy invoicing platforms? The numbers speak for themselves.
+          </p>
+        </div>
+
+        {/* Points Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 text-left">
+          {points.map((point, idx) => (
+            <div
+              key={idx}
+              className="p-6 sm:p-7 rounded-3xl border border-slate-100 bg-slate-50/50 hover:bg-white hover:shadow-xl hover:border-slate-200 transition-all duration-300"
+            >
+              {/* Icon */}
+              <div className="w-10 h-10 rounded-xl bg-white border border-slate-200/50 flex items-center justify-center shadow-sm mb-5">
+                {point.icon}
+              </div>
+              
+              {/* Title */}
+              <h3 className="text-base font-extrabold text-slate-950 mb-2.5 tracking-tight">
+                {point.title}
+              </h3>
+              
+              {/* Description */}
+              <p className="text-xs text-slate-600 leading-relaxed font-semibold">
+                {point.description}
+              </p>
+            </div>
+          ))}
+        </div>
+
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,796 @@
+import React, { useState, useEffect } from 'react';
+import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useDocument } from '../context/DocumentContext';
+import InvoiceMockup from '../components/InvoiceMockup';
+import Navbar from '../components/Navbar';
+import Footer from '../components/Footer';
+import { 
+  Building, 
+  User, 
+  Settings, 
+  ListPlus, 
+  FileCheck, 
+  ArrowLeft, 
+  ArrowRight, 
+  Trash2, 
+  Save, 
+  Plus, 
+  FileText, 
+  Upload, 
+  HelpCircle,
+  Eye,
+  Check,
+  ChevronDown
+} from 'lucide-react';
+
+export default function BuilderPage() {
+  const { templateId } = useParams();
+  const navigate = useNavigate();
+  const {
+    user,
+    setTemplateId,
+    company,
+    updateCompany,
+    client,
+    updateClient,
+    details,
+    updateDetails,
+    items,
+    setItems,
+    notes,
+    setNotes,
+    terms,
+    setTerms,
+    signature,
+    setSignature,
+    totals,
+    saveDraft,
+    loadDraft,
+    styling,
+    updateStyling
+  } = useDocument();
+
+  useEffect(() => {
+    if (!user) {
+      navigate('/login');
+    }
+  }, [user, navigate]);
+
+  const [step, setStep] = useState(1);
+  const [activePane, setActivePane] = useState('form'); // 'form' or 'preview' for mobile view
+  const [saveSuccess, setSaveSuccess] = useState(false);
+
+  // Sync route templateId with context
+  useEffect(() => {
+    if (templateId) {
+      setTemplateId(templateId);
+    }
+  }, [templateId, setTemplateId]);
+
+  // Attempt to load existing draft on initial mount
+  useEffect(() => {
+    loadDraft(templateId);
+  }, [loadDraft, templateId]);
+
+  const handleLogoUpload = (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        updateCompany('logo', reader.result);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleAddItem = () => {
+    const newItem = {
+      id: Date.now(),
+      name: '',
+      description: '',
+      hsnCode: '',
+      quantity: 1,
+      price: 0,
+      tax: details.taxPercentage,
+      amount: 0
+    };
+    setItems([...items, newItem]);
+  };
+
+  const handleRemoveItem = (itemId) => {
+    setItems(items.filter(item => item.id !== itemId));
+  };
+
+  const handleItemChange = (itemId, field, value) => {
+    setItems(items.map(item => {
+      if (item.id === itemId) {
+        const updatedItem = { ...item, [field]: value };
+        if (field === 'quantity' || field === 'price') {
+          updatedItem.amount = Number(updatedItem.quantity) * Number(updatedItem.price);
+        }
+        return updatedItem;
+      }
+      return item;
+    }));
+  };
+
+  const handleSaveDraft = () => {
+    saveDraft();
+    setSaveSuccess(true);
+    setTimeout(() => setSaveSuccess(false), 2000);
+  };
+
+  const handleGenerate = () => {
+    saveDraft();
+    navigate('/preview');
+  };
+
+  const stepsList = [
+    { num: 1, label: 'Company Info', icon: <Building className="w-4 h-4" /> },
+    { num: 2, label: 'Client Details', icon: <User className="w-4 h-4" /> },
+    { num: 3, label: 'Items & Details', icon: <ListPlus className="w-4 h-4" /> },
+    { num: 4, label: 'Notes & Generate', icon: <FileCheck className="w-4 h-4" /> }
+  ];
+
+  return (
+    <div className="w-full min-h-screen bg-slate-50/50 flex flex-col">
+      <Navbar />
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col">
+        {/* Top toolbar */}
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-6 border-b border-slate-200 mb-8 text-left">
+          <div>
+            <Link to="/templates" className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-brand-blue mb-1.5 transition-colors">
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Templates Catalog
+            </Link>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+              Document Builder <span className="text-slate-400 font-bold text-lg">({templateId})</span>
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              onClick={handleSaveDraft}
+              className="inline-flex items-center gap-1.5 px-4.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-sm transition-all cursor-pointer"
+            >
+              <Save className="w-4 h-4 text-slate-500" />
+              {saveSuccess ? 'Draft Saved!' : 'Save Draft'}
+            </button>
+            <button
+              onClick={handleGenerate}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-white bg-slate-950 hover:bg-brand-blue text-xs font-bold shadow-md cursor-pointer transition-colors"
+            >
+              <Eye className="w-4 h-4" />
+              Generate Preview
+            </button>
+          </div>
+        </div>
+
+        {/* Stepper Progress bar */}
+        <div className="w-full max-w-3xl mx-auto mb-10 select-none">
+          <div className="flex items-center justify-between relative">
+            <div className="absolute top-1/2 left-0 right-0 h-[2px] bg-slate-200 -translate-y-1/2 z-0"></div>
+            {stepsList.map((s, idx) => {
+              const isActive = step === s.num;
+              const isCompleted = step > s.num;
+              return (
+                <button
+                  key={s.num}
+                  onClick={() => setStep(s.num)}
+                  className="relative z-10 flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
+                >
+                  <div className={`w-9 h-9 rounded-full flex items-center justify-center font-bold border transition-all duration-300 ${
+                    isActive 
+                      ? 'bg-slate-950 text-white border-slate-950 scale-110 shadow-md shadow-slate-950/20'
+                      : isCompleted
+                        ? 'bg-brand-blue text-white border-brand-blue'
+                        : 'bg-white text-slate-400 border-slate-200'
+                  }`}>
+                    {isCompleted ? <Check className="w-4 h-4 stroke-[3]" /> : s.icon}
+                  </div>
+                  <span className={`text-[10px] font-bold tracking-tight transition-colors ${
+                    isActive ? 'text-slate-950' : 'text-slate-400'
+                  }`}>{s.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Mobile Pane Switcher (only visible under lg) */}
+        <div className="flex lg:hidden bg-slate-200/60 p-1 rounded-2xl mb-6 select-none max-w-xs mx-auto w-full border border-slate-200">
+          <button
+            onClick={() => setActivePane('form')}
+            className={`flex-1 text-center py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activePane === 'form'
+                ? 'bg-white text-slate-950 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Edit Details
+          </button>
+          <button
+            onClick={() => setActivePane('preview')}
+            className={`flex-1 text-center py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activePane === 'preview'
+                ? 'bg-white text-slate-950 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Preview A4
+          </button>
+        </div>
+
+        {/* Main Columns (Left Form Wizard vs Right Sticky Preview) */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
+          
+          {/* Left Form: Form Inputs wizard */}
+          <div className={`bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-sm text-left ${activePane === 'form' ? 'block' : 'hidden lg:block'}`}>
+            {step === 1 && (
+              <div className="space-y-5 animate-fadeIn">
+                <h3 className="text-base font-extrabold text-slate-950 uppercase tracking-wider mb-4 pb-2 border-b">
+                  1. Company Information
+                </h3>
+                
+                {/* Logo Upload widget */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-2">Company Logo</label>
+                  <div className="flex items-center gap-4">
+                    {company.logo ? (
+                      <div className="relative group w-16 h-16 rounded-xl border border-slate-200 overflow-hidden bg-slate-50 flex items-center justify-center">
+                        <img src={company.logo} alt="Logo" className="w-full h-full object-contain" />
+                        <button
+                          onClick={() => updateCompany('logo', '')}
+                          className="absolute inset-0 bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-[10px] font-bold"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ) : (
+                      <label className="w-16 h-16 rounded-xl border-2 border-dashed border-slate-300 hover:border-brand-blue flex flex-col items-center justify-center text-slate-400 hover:text-brand-blue transition-colors cursor-pointer">
+                        <Upload className="w-5 h-5" />
+                        <span className="text-[8px] font-bold mt-1 uppercase">Upload</span>
+                        <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                      </label>
+                    )}
+                    <div className="text-[11px] text-slate-500 leading-relaxed max-w-xs">
+                      Recommend transparent PNG files. Automatically scaled to fit documents, watermark configurations available.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Company Name</label>
+                    <input
+                      type="text"
+                      value={company.name}
+                      onChange={(e) => updateCompany('name', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="Acme Solutions"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">GSTIN Number</label>
+                    <input
+                      type="text"
+                      value={company.gstNumber}
+                      onChange={(e) => updateCompany('gstNumber', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 uppercase"
+                      placeholder="e.g. 27AAAAA1111A1Z1"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Company State</label>
+                    <input
+                      type="text"
+                      value={company.state || ''}
+                      onChange={(e) => updateCompany('state', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="e.g. 34-Puducherry"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Address</label>
+                  <textarea
+                    rows="2"
+                    value={company.address}
+                    onChange={(e) => updateCompany('address', e.target.value)}
+                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                    placeholder="Company Address"
+                  ></textarea>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Phone Number</label>
+                    <input
+                      type="text"
+                      value={company.phone}
+                      onChange={(e) => updateCompany('phone', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="+91 98765..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Billing Email</label>
+                    <input
+                      type="email"
+                      value={company.email}
+                      onChange={(e) => updateCompany('email', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="billing@acme.io"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Website</label>
+                    <input
+                      type="text"
+                      value={company.website}
+                      onChange={(e) => updateCompany('website', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="www.acme.io"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Bank Settlement details</label>
+                  <textarea
+                    rows="2"
+                    value={company.bankDetails}
+                    onChange={(e) => updateCompany('bankDetails', e.target.value)}
+                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                    placeholder="Bank Name, Account number, IFSC, Branch"
+                  ></textarea>
+                </div>
+
+                {/* Watermark Section setup */}
+                <div className="pt-4 border-t border-slate-100">
+                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide mb-3 flex items-center gap-1">
+                    <Settings className="w-3.5 h-3.5" />
+                    Watermark Configurations
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Watermark Text</label>
+                      <input
+                        type="text"
+                        value={styling.watermarkText}
+                        onChange={(e) => updateStyling('watermarkText', e.target.value)}
+                        className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                        placeholder="e.g. ORIGINAL COPY"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Opacity ({styling.watermarkOpacity})</label>
+                      <input
+                        type="range"
+                        min="0"
+                        max="0.3"
+                        step="0.01"
+                        value={styling.watermarkOpacity}
+                        onChange={(e) => updateStyling('watermarkOpacity', e.target.value)}
+                        className="w-full accent-brand-blue"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+            )}
+
+            {step === 2 && (
+              <div className="space-y-5 animate-fadeIn">
+                <h3 className="text-base font-extrabold text-slate-950 uppercase tracking-wider mb-4 pb-2 border-b">
+                  2. Client Information
+                </h3>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Client Contact Name</label>
+                    <input
+                      type="text"
+                      value={client.name}
+                      onChange={(e) => updateClient('name', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="Jane Smith"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Client Company Name</label>
+                    <input
+                      type="text"
+                      value={client.companyName}
+                      onChange={(e) => updateClient('companyName', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="Vercel LLC"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Billing Address</label>
+                  <textarea
+                    rows="3"
+                    value={client.address}
+                    onChange={(e) => updateClient('address', e.target.value)}
+                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                    placeholder="Client Billing Address"
+                  ></textarea>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Client Phone</label>
+                    <input
+                      type="text"
+                      value={client.phone}
+                      onChange={(e) => updateClient('phone', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="+1 (555)..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Client Email</label>
+                    <input
+                      type="email"
+                      value={client.email}
+                      onChange={(e) => updateClient('email', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="billing@client.com"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Client GSTIN</label>
+                    <input
+                      type="text"
+                      value={client.gstNumber}
+                      onChange={(e) => updateClient('gstNumber', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 uppercase"
+                      placeholder="Client GSTIN ID"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Client State</label>
+                    <input
+                      type="text"
+                      value={client.state || ''}
+                      onChange={(e) => updateClient('state', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="e.g. 34-Puducherry"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {step === 3 && (
+              <div className="space-y-6 animate-fadeIn">
+                <h3 className="text-base font-extrabold text-slate-950 uppercase tracking-wider mb-4 pb-2 border-b">
+                  3. Document Details & Line Items
+                </h3>
+
+                {/* Doc details section */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-4 border-b border-slate-100">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Doc Type</label>
+                    <select
+                      value={details.docType}
+                      onChange={(e) => updateDetails('docType', e.target.value)}
+                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none focus:border-brand-blue"
+                    >
+                      <option value="invoice">Invoice</option>
+                      <option value="quotation">Quotation / Estimate</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Doc Number</label>
+                    <input
+                      type="text"
+                      value={details.number}
+                      onChange={(e) => updateDetails('number', e.target.value)}
+                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Currency</label>
+                    <select
+                      value={details.currency}
+                      onChange={(e) => updateDetails('currency', e.target.value)}
+                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none focus:border-brand-blue"
+                    >
+                      <option value="₹">₹ (INR)</option>
+                      <option value="$">$ (USD)</option>
+                      <option value="€">€ (EUR)</option>
+                      <option value="£">£ (GBP)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Doc Date</label>
+                    <input
+                      type="date"
+                      value={details.date}
+                      onChange={(e) => updateDetails('date', e.target.value)}
+                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Due Date</label>
+                    <input
+                      type="date"
+                      value={details.dueDate}
+                      onChange={(e) => updateDetails('dueDate', e.target.value)}
+                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Tax Percentage (%)</label>
+                    <input
+                      type="number"
+                      value={details.taxPercentage}
+                      onChange={(e) => updateDetails('taxPercentage', e.target.value)}
+                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Discount (%)</label>
+                    <input
+                      type="number"
+                      value={details.discount}
+                      onChange={(e) => updateDetails('discount', e.target.value)}
+                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Place of Supply</label>
+                    <input
+                      type="text"
+                      value={details.placeOfSupply || ''}
+                      onChange={(e) => updateDetails('placeOfSupply', e.target.value)}
+                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                      placeholder="e.g. 34-Puducherry"
+                    />
+                  </div>
+                </div>
+
+                {/* Items rows grid */}
+                <div className="space-y-4">
+                  <div className="flex justify-between items-center">
+                    <h4 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">
+                      Line Items Detail
+                    </h4>
+                    <button
+                      onClick={handleAddItem}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand-blue/10 hover:bg-brand-blue text-brand-blue hover:text-white text-xs font-bold transition-all cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add Item Row
+                    </button>
+                  </div>
+
+                  <div className="space-y-3.5 max-h-[300px] overflow-y-auto pr-1">
+                    {items.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className="bg-slate-50 p-4 rounded-xl border border-slate-200 relative space-y-3"
+                      >
+                        <button
+                          onClick={() => handleRemoveItem(item.id)}
+                          className="absolute right-3.5 top-3.5 text-slate-400 hover:text-rose-500 p-1"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                        
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Item Name</label>
+                            <input
+                              type="text"
+                              value={item.name}
+                              onChange={(e) => handleItemChange(item.id, 'name', e.target.value)}
+                              className="w-full text-xs px-3 py-1.5 border border-slate-200 bg-white rounded-lg focus:outline-none"
+                              placeholder="e.g. Design Services"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Quantity</label>
+                            <input
+                              type="number"
+                              value={item.quantity}
+                              onChange={(e) => handleItemChange(item.id, 'quantity', e.target.value)}
+                              className="w-full text-xs px-3 py-1.5 border border-slate-200 bg-white rounded-lg focus:outline-none text-right"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Description</label>
+                            <input
+                              type="text"
+                              value={item.description}
+                              onChange={(e) => handleItemChange(item.id, 'description', e.target.value)}
+                              className="w-full text-xs px-3 py-1.5 border border-slate-200 bg-white rounded-lg focus:outline-none"
+                              placeholder="e.g. Consult and draft designs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Rate</label>
+                            <input
+                              type="number"
+                              value={item.price}
+                              onChange={(e) => handleItemChange(item.id, 'price', e.target.value)}
+                              className="w-full text-xs px-3 py-1.5 border border-slate-200 bg-white rounded-lg focus:outline-none text-right"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">HSN / SAC Code</label>
+                            <input
+                              type="text"
+                              value={item.hsnCode || ''}
+                              onChange={(e) => handleItemChange(item.id, 'hsnCode', e.target.value)}
+                              className="w-full text-xs px-3 py-1.5 border border-slate-200 bg-white rounded-lg focus:outline-none"
+                              placeholder="e.g. 998361"
+                            />
+                          </div>
+                          {templateId.includes('gst') && (
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">GST Rate (%)</label>
+                              <input
+                                type="number"
+                                value={item.tax || 0}
+                                onChange={(e) => handleItemChange(item.id, 'tax', e.target.value)}
+                                className="w-full text-xs px-3 py-1.5 border border-slate-200 bg-white rounded-lg focus:outline-none text-right"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Calculations checklist */}
+                  <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200/50 flex flex-col gap-2.5 text-xs">
+                    <div className="flex justify-between text-slate-600 font-medium">
+                      <span>Subtotal:</span>
+                      <span className="font-bold text-slate-900">{details.currency} {totals.subtotal.toLocaleString()}</span>
+                    </div>
+                    {totals.discountAmount > 0 && (
+                      <div className="flex justify-between text-emerald-600 font-semibold">
+                        <span>Discount ({details.discount}%):</span>
+                        <span>-{details.currency} {totals.discountAmount.toLocaleString()}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-slate-600 font-medium">
+                      <span>Tax ({details.taxPercentage}%):</span>
+                      <span className="font-bold text-slate-900">{details.currency} {totals.taxAmount.toLocaleString()}</span>
+                    </div>
+                    <hr className="border-slate-200 my-1" />
+                    <div className="flex justify-between text-sm font-extrabold text-slate-950">
+                      <span>Grand Total:</span>
+                      <span className="text-brand-blue">{details.currency} {totals.grandTotal.toLocaleString()}</span>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+            )}
+
+            {step === 4 && (
+              <div className="space-y-5 animate-fadeIn">
+                <h3 className="text-base font-extrabold text-slate-950 uppercase tracking-wider mb-4 pb-2 border-b">
+                  4. Notes & Signatures
+                </h3>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Notes / Message</label>
+                  <textarea
+                    rows="3"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                    placeholder="Personalized message to the client..."
+                  ></textarea>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Terms & Conditions</label>
+                  <textarea
+                    rows="3"
+                    value={terms}
+                    onChange={(e) => setTerms(e.target.value)}
+                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                    placeholder="Payment schedule, validity, terms..."
+                  ></textarea>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Authorized Signatory Name</label>
+                  <input
+                    type="text"
+                    value={signature}
+                    onChange={(e) => setSignature(e.target.value)}
+                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                    placeholder="Signature Text"
+                  />
+                  <p className="text-[10px] text-slate-400 mt-1 leading-relaxed">
+                    Leaves an italic styled signatory endorsement block at the footer.
+                  </p>
+                </div>
+
+                <div className="pt-6 border-t border-slate-100 flex flex-col sm:flex-row gap-3">
+                  <button
+                    onClick={handleGenerate}
+                    className="w-full flex items-center justify-center gap-1.5 py-3.5 rounded-full text-sm font-bold text-white bg-slate-950 hover:bg-brand-blue transition-all cursor-pointer shadow-lg shadow-slate-950/10 hover:shadow-brand-blue/20"
+                  >
+                    Generate Document Preview
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Next / Prev wizard toolbar */}
+            <div className="flex justify-between items-center pt-6 mt-8 border-t border-slate-100">
+              <button
+                disabled={step === 1}
+                onClick={() => setStep(prev => Math.max(1, prev - 1))}
+                className={`inline-flex items-center gap-1.5 px-4.5 py-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                  step === 1
+                    ? 'border-slate-200 text-slate-300 pointer-events-none'
+                    : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Previous Step
+              </button>
+              
+              {step < 4 ? (
+                <button
+                  onClick={() => setStep(prev => Math.min(4, prev + 1))}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-slate-950 text-white hover:bg-brand-blue text-xs font-bold transition-all cursor-pointer shadow-sm"
+                >
+                  Next Step
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              ) : (
+                <span className="text-[10px] font-bold text-slate-400 uppercase select-none">All Form Steps Filled</span>
+              )}
+            </div>
+          </div>
+
+          {/* Right Pane: Sticky Visual Mockup Preview */}
+          <div className={`lg:sticky lg:top-24 overflow-x-auto ${activePane === 'preview' ? 'block' : 'hidden lg:block'}`}>
+            <div className="w-full max-w-[500px] min-w-[420px] mx-auto bg-slate-200/50 p-4 rounded-3xl border border-slate-300 shadow-inner">
+              <div className="flex justify-between items-center text-xs font-bold text-slate-600 mb-2.5 px-2">
+                <span>Sticky Mockup Preview</span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[9px] font-semibold text-slate-400 normal-case flex items-center gap-0.5">
+                    <ChevronDown className="w-3 h-3" />
+                    Scroll for full doc
+                  </span>
+                  <span className="text-[9px] uppercase bg-brand-cyan/20 text-brand-blue px-2 py-0.5 rounded font-extrabold select-none">Aspect A4</span>
+                </div>
+              </div>
+              <div className="max-h-[580px] overflow-y-auto overflow-x-hidden rounded-2xl border border-slate-300 bg-white/60 [scrollbar-width:thin]">
+                <div className="scale-[0.80] md:scale-[0.88] origin-top">
+                  <InvoiceMockup />
+                </div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </main>
+
+      <Footer />
+    </div>
+  );
+}
