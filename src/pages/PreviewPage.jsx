@@ -32,10 +32,16 @@ export default function PreviewPage() {
     terms,
     signature,
     totals,
+    styling,
+    layout,
     saveDraft,
     loadDraft,
-    addDocument
+    addDocument,
+    checkAndLogDownload
   } = useDocument();
+
+  const [showLimitModal, setShowLimitModal] = useState(false);
+  const [limitExceededError, setLimitExceededError] = useState('');
 
   React.useEffect(() => {
     if (!user) {
@@ -50,19 +56,42 @@ export default function PreviewPage() {
 
   // Log this document in dashboard history
   React.useEffect(() => {
-    if (details.number) {
+    if (details.number && client.name) {
       addDocument({
-        id: `doc-${details.number}`,
-        title: `${details.docType === 'invoice' ? 'Invoice' : 'Quotation'} ${details.number} (${client.name || 'No Client'})`,
-        type: details.docType,
-        number: details.number,
-        clientName: client.name || 'No Client',
-        amount: totals.grandTotal,
-        date: details.date || new Date().toISOString().split('T')[0],
-        templateId
+        id: details.number ? `doc-${details.number.replace(/\s+/g, '')}` : `doc-${Date.now()}`,
+        templateId,
+        company,
+        client,
+        details: {
+          ...details,
+          status: details.docType === 'invoice' ? 'Issued' : 'Sent'
+        },
+        items,
+        notes,
+        terms,
+        signature,
+        styling,
+        layout
       });
     }
-  }, [details.number, details.docType, client.name, totals.grandTotal, details.date, templateId, addDocument]);
+  }, [
+    details.number,
+    details.docType,
+    client.name,
+    totals.grandTotal,
+    details.date,
+    templateId,
+    addDocument,
+    company,
+    client,
+    details,
+    items,
+    notes,
+    terms,
+    signature,
+    styling,
+    layout
+  ]);
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -94,24 +123,44 @@ export default function PreviewPage() {
   };
 
   // 1. Download PDF using html2canvas & jsPDF!
+  const performDownload = async (format, downloadCallback) => {
+    const docId = details.number ? `doc-${details.number.replace(/\s+/g, '')}` : `doc-${Date.now()}`;
+    const check = await checkAndLogDownload(docId, format);
+    if (check.success) {
+      await downloadCallback();
+    } else {
+      setLimitExceededError(check.error || 'You have reached the monthly download limit for your plan. Please upgrade your subscription.');
+      setShowLimitModal(true);
+    }
+  };
+
   const handleDownloadPDF = () => {
-    const element = document.getElementById('invoice-mockup-printable');
-    const filename = details.number ? `${details.number}.pdf` : 'document.pdf';
-    downloadAsPDF(element, filename);
+    performDownload('pdf', async () => {
+      const element = document.getElementById('invoice-mockup-printable');
+      const filename = details.number ? `${details.number}.pdf` : 'document.pdf';
+      try {
+        await downloadAsPDF(element, filename);
+      } catch (err) {
+        alert(`Could not export PDF: ${err.message || err}`);
+      }
+    });
     setDropdownOpen(false);
   };
 
-  // 2. Download PNG / JPG using html2canvas!
   const handleDownloadImage = (format) => {
-    const element = document.getElementById('invoice-mockup-printable');
-    const filename = details.number || 'document';
-    downloadAsImage(element, filename, format);
+    performDownload('image', async () => {
+      const element = document.getElementById('invoice-mockup-printable');
+      const filename = details.number || 'document';
+      try {
+        await downloadAsImage(element, filename, format);
+      } catch (err) {
+        alert(`Could not export Image: ${err.message || err}`);
+      }
+    });
     setDropdownOpen(false);
   };
 
-  // 2. Download as DOCX Word file!
-  const downloadAsDocx = () => {
-    // Generate clean HTML content styled as a document table
+  const downloadAsDocxLocal = () => {
     const htmlString = `
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
       <head><title>Document</title><style>
@@ -180,6 +229,49 @@ export default function PreviewPage() {
     link.href = URL.createObjectURL(blob);
     link.download = `${details.number}.doc`;
     link.click();
+  };
+
+  const handleDownloadWord = () => {
+    performDownload('docx', () => {
+      downloadAsDocxLocal();
+    });
+    setDropdownOpen(false);
+  };
+
+  const downloadAsExcelLocal = () => {
+    let csv = '';
+    csv += `Document Type,${details.docType.toUpperCase()}\n`;
+    csv += `Document Number,${details.number || ''}\n`;
+    csv += `Date,${details.date || ''}\n`;
+    csv += `Due Date,${details.dueDate || ''}\n\n`;
+    
+    csv += `Billed From,Billed To\n`;
+    csv += `"${company.name || ''}","${client.name || ''}"\n`;
+    csv += `"${company.email || ''}","${client.email || ''}"\n`;
+    csv += `"${company.phone || ''}","${client.phone || ''}"\n\n`;
+    
+    csv += `Item Name,Description,HSN/SAC,Price,Quantity,Tax (%),Total Amount\n`;
+    
+    items.forEach(item => {
+      csv += `"${item.name || ''}","${item.description || ''}","${item.hsnCode || ''}",${item.price || 0},${item.quantity || 0},${item.tax || 0},${(item.price || 0) * (item.quantity || 0)}\n`;
+    });
+    
+    csv += `\n`;
+    csv += `,,,,,Subtotal,${totals.subtotal}\n`;
+    csv += `,,,,,Tax Total,${totals.taxAmount}\n`;
+    csv += `,,,,,Grand Total,${totals.grandTotal}\n`;
+    
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `${details.number || 'document'}.xls`;
+    link.click();
+  };
+
+  const handleDownloadExcel = () => {
+    performDownload('xlsx', () => {
+      downloadAsExcelLocal();
+    });
     setDropdownOpen(false);
   };
 
@@ -337,10 +429,17 @@ export default function PreviewPage() {
                     <ArrowUpRight className="w-3 h-3 text-slate-400" />
                   </button>
                   <button
-                    onClick={downloadAsDocx}
+                    onClick={handleDownloadWord}
                     className="w-full text-left px-4.5 py-2.5 hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center justify-between cursor-pointer"
                   >
                     <span>DOC Word Document</span>
+                    <ArrowUpRight className="w-3 h-3 text-slate-400" />
+                  </button>
+                  <button
+                    onClick={handleDownloadExcel}
+                    className="w-full text-left px-4.5 py-2.5 hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Excel Spreadsheet (XLS)</span>
                     <ArrowUpRight className="w-3 h-3 text-slate-400" />
                   </button>
                 </div>
@@ -425,6 +524,35 @@ export default function PreviewPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Limit Exceeded Modal Dialog */}
+      {showLimitModal && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl text-left border border-slate-200 animate-fadeIn">
+            <div className="flex items-center gap-3 text-rose-600 mb-4">
+              <span className="w-10 h-10 bg-rose-50 rounded-full flex items-center justify-center border border-rose-100">
+                <Crown className="w-5 h-5 fill-rose-600" />
+              </span>
+              <h3 className="text-base font-black text-slate-950">Download Limit Exceeded</h3>
+            </div>
+            <p className="text-xs text-slate-600 font-semibold mb-6">{limitExceededError}</p>
+            <div className="flex justify-end gap-2.5">
+              <button
+                onClick={() => setShowLimitModal(false)}
+                className="px-5 py-2 border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-600 rounded-full cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                onClick={() => { setShowLimitModal(false); navigate('/templates'); }}
+                className="px-5 py-2 bg-slate-950 hover:bg-brand-blue text-white text-xs font-bold rounded-full cursor-pointer transition-colors shadow-sm"
+              >
+                Upgrade Plan
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -1,6 +1,38 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 export default function Footer() {
+  const [email, setEmail] = useState('');
+  const [status, setStatus] = useState(null); // 'loading', 'success', 'error'
+  const [msg, setMsg] = useState('');
+
+  const handleSubscribe = async (e) => {
+    e.preventDefault();
+    if (!email) return;
+    setStatus('loading');
+    setMsg('');
+    try {
+      const res = await fetch('/api/newsletter/subscribe', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setStatus('success');
+        setMsg(data.message || 'Thank you for joining!');
+        setEmail('');
+      } else {
+        setStatus('error');
+        setMsg(data.error || 'Failed to join.');
+      }
+    } catch (err) {
+      setStatus('error');
+      setMsg('Connection error.');
+    }
+  };
+
   const socialLinks = [
     {
       name: 'LinkedIn',
@@ -104,19 +136,28 @@ export default function Footer() {
           <div className="lg:col-span-3 text-left">
             <h4 className="text-xs font-bold text-white uppercase tracking-wider mb-4">Stay Connected</h4>
             <p className="text-xs text-slate-400 mb-4 font-semibold">Get updates and invoicing design tips directly in your inbox.</p>
-            <form onSubmit={(e) => e.preventDefault()} className="flex gap-2">
+            <form onSubmit={handleSubscribe} className="flex gap-2">
               <input
                 type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@email.com"
                 className="w-full text-xs px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-white focus:outline-none focus:border-brand-blue"
               />
               <button
                 type="submit"
-                className="px-4.5 rounded-xl text-xs font-bold text-slate-950 bg-white hover:bg-brand-cyan transition-colors cursor-pointer"
+                disabled={status === 'loading'}
+                className="px-4.5 rounded-xl text-xs font-bold text-slate-950 bg-white hover:bg-brand-cyan transition-colors cursor-pointer disabled:bg-slate-700 disabled:cursor-not-allowed"
               >
-                Join
+                {status === 'loading' ? '...' : 'Join'}
               </button>
             </form>
+            {msg && (
+              <p className={`text-[10px] font-bold mt-2 ${status === 'success' ? 'text-emerald-450' : 'text-rose-450'}`}>
+                {msg}
+              </p>
+            )}
           </div>
 
         </div>

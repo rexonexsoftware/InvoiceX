@@ -8,6 +8,7 @@ import CustomizePage from './pages/CustomizePage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import DashboardPage from './pages/DashboardPage';
+import AdminDashboard from './pages/admin/AdminDashboard';
 
 export default function App() {
   return (
@@ -23,6 +24,7 @@ export default function App() {
         <Route path="/preview" element={<PreviewPage />} />
         <Route path="/customize" element={<CustomizePage />} />
         <Route path="/customize/:documentId" element={<CustomizePage />} />
+        <Route path="/admin" element={<AdminDashboard />} />
       </Routes>
     </Router>
   );

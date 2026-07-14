@@ -20,6 +20,7 @@ const DEFAULT_CLIENT = {
   name: 'SWAMINATHAN. G',
   companyName: '',
   address: 'No. 1, PODHIGAI STREET, VAANOLI NAGAR, PUDUCHERRY 605010.',
+  shippingAddress: 'No. 1, PODHIGAI STREET, VAANOLI NAGAR, PUDUCHERRY 605010.',
   phone: '9080690899',
   email: 'swaminathan.g@example.com',
   gstNumber: '34AAPCR1582C1ZE',
@@ -29,12 +30,16 @@ const DEFAULT_CLIENT = {
 const DEFAULT_DETAILS = {
   docType: 'invoice', // 'invoice' or 'quotation'
   number: 'INV- 056',
-  date: '2026-05-25',
-  dueDate: '2026-06-25',
+  date: new Date().toISOString().split('T')[0],
+  dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+  validityDate: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
   currency: '₹',
   taxPercentage: 18,
   discount: 0,
-  placeOfSupply: '34-Puducherry'
+  placeOfSupply: '34-Puducherry',
+  paymentTerms: 'net-30',
+  gstEnabled: true,
+  status: 'Draft'
 };
 
 const DEFAULT_ITEMS = [
@@ -87,6 +92,18 @@ export function DocumentProvider({ children }) {
   const [terms, setTerms] = useState('1. GST @ 18% is applicable.\n2. Only 3 minimum corrections are applicable. Any additional revisions beyond the agreed scope may be charged separately.\n3. Final files will be delivered upon completion and payment clearance.\n4. Quotation validity: 15 days from the date of issue.');
   const [signature, setSignature] = useState('B.M.Vaniyar');
   
+  // Auto calculate totals state
+  const [totals, setTotals] = useState({
+    subtotal: 0,
+    taxAmount: 0,
+    discountAmount: 0,
+    grandTotal: 0,
+    cgstAmount: 0,
+    sgstAmount: 0,
+    igstAmount: 0,
+    roundingAdjustment: 0
+  });
+  
   // Customization States
   const [styling, setStyling] = useState(DEFAULT_STYLING);
   const [layout, setLayout] = useState(DEFAULT_LAYOUT);
@@ -100,6 +117,34 @@ export function DocumentProvider({ children }) {
   // Recent generated documents and drafts lists
   const [documents, setDocuments] = useState([]);
   const [drafts, setDrafts] = useState([]);
+
+  // Subscription and dynamic assets states
+  const [subscription, setSubscription] = useState(null);
+  const [templates, setTemplates] = useState([]);
+  const [tickets, setTickets] = useState([]);
+  const [notifications, setNotifications] = useState([]);
+
+  // Sync docType in details automatically when templateId changes
+  useEffect(() => {
+    if (!templateId) return;
+    const isQuotationTemplate = [
+      'prof-quote',
+      'business-proposal',
+      'service-quote',
+      'gst-quotation'
+    ].includes(templateId);
+
+    setDetails(prev => {
+      const targetType = isQuotationTemplate ? 'quotation' : 'invoice';
+      if (prev.docType !== targetType) {
+        return {
+          ...prev,
+          docType: targetType
+        };
+      }
+      return prev;
+    });
+  }, [templateId]);
 
   // Fetch user data from backend MySQL database
   const fetchUserData = useCallback(async (token) => {
@@ -143,6 +188,40 @@ export function DocumentProvider({ children }) {
         const draftsData = await draftsRes.json();
         setDrafts(draftsData);
       }
+
+      // 4. Fetch subscription active status
+      const subRes = await fetch('/api/subscriptions/active', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (subRes.ok) {
+        const subData = await subRes.json();
+        setSubscription(subData);
+      }
+
+      // 5. Fetch dynamic templates list
+      const tempRes = await fetch('/api/templates');
+      if (tempRes.ok) {
+        const tempCatalog = await tempRes.json();
+        setTemplates(tempCatalog);
+      }
+
+      // 6. Fetch support tickets list
+      const ticketsRes = await fetch('/api/support-tickets', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (ticketsRes.ok) {
+        const ticketsData = await ticketsRes.json();
+        setTickets(ticketsData);
+      }
+
+      // 7. Fetch active announcements/banners
+      const notificationsRes = await fetch('/api/notifications/active', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (notificationsRes.ok) {
+        const notificationsData = await notificationsRes.json();
+        setNotifications(notificationsData);
+      }
     } catch (err) {
       console.error('Error fetching user data from database:', err);
     }
@@ -168,6 +247,22 @@ export function DocumentProvider({ children }) {
     return false;
   }, [company]);
 
+  // Fetch templates catalog on mount
+  useEffect(() => {
+    const loadTemplates = async () => {
+      try {
+        const res = await fetch('/api/templates');
+        if (res.ok) {
+          const data = await res.json();
+          setTemplates(data);
+        }
+      } catch (err) {
+        console.error('Failed to load templates catalog:', err);
+      }
+    };
+    loadTemplates();
+  }, []);
+
   // Synchronize database states on mount or user changes
   useEffect(() => {
     const token = localStorage.getItem('invoicex_token');
@@ -177,6 +272,9 @@ export function DocumentProvider({ children }) {
       // Clear data if not logged in
       setDocuments([]);
       setDrafts([]);
+      setSubscription(null);
+      setTickets([]);
+      setNotifications([]);
     }
   }, [user, fetchUserData]);
 
@@ -285,6 +383,9 @@ export function DocumentProvider({ children }) {
     setUser(null);
     setDocuments([]);
     setDrafts([]);
+    setSubscription(null);
+    setTickets([]);
+    setNotifications([]);
     setCompany(DEFAULT_COMPANY);
     localStorage.removeItem('invoicex_user');
     localStorage.removeItem('invoicex_token');
@@ -309,11 +410,34 @@ export function DocumentProvider({ children }) {
         console.error('Error saving document to database:', err);
       }
     }
+    
+    const docMetadata = {
+      id: doc.id,
+      title: `${doc.details.docType.charAt(0).toUpperCase() + doc.details.docType.slice(1)} ${doc.details.number} (${doc.client.name})`,
+      type: doc.details.docType,
+      number: doc.details.number,
+      clientName: doc.client.name,
+      amount: totals.grandTotal,
+      date: doc.details.date || new Date().toISOString().split('T')[0],
+      due_date: doc.details.dueDate || null,
+      validity_date: doc.details.validityDate || null,
+      status: doc.details.status || (doc.details.docType === 'invoice' ? 'Issued' : 'Sent'),
+      payment_terms: doc.details.paymentTerms || null,
+      converted_from: doc.details.convertedFrom || null,
+      gst_enabled: doc.details.gstEnabled ? 1 : 0,
+      place_of_supply: doc.details.placeOfSupply || null,
+      cgst_amount: totals.cgstAmount || 0,
+      sgst_amount: totals.sgstAmount || 0,
+      igst_amount: totals.igstAmount || 0,
+      data: doc,
+      templateId: doc.templateId
+    };
+
     setDocuments(prevDocs => {
-      const newDocs = [doc, ...prevDocs.filter(d => d.id !== doc.id)].slice(0, 25);
+      const newDocs = [docMetadata, ...prevDocs.filter(d => d.id !== doc.id)].slice(0, 25);
       return newDocs;
     });
-  }, []);
+  }, [totals]);
 
   const addDraft = useCallback(async (draft) => {
     const token = localStorage.getItem('invoicex_token');
@@ -356,35 +480,84 @@ export function DocumentProvider({ children }) {
   }, []);
 
   // Auto calculate totals
-  const [totals, setTotals] = useState({
-    subtotal: 0,
-    taxAmount: 0,
-    discountAmount: 0,
-    grandTotal: 0
-  });
-
   useEffect(() => {
-    // Recalculate invoice totals whenever items, tax percentage or discount changes
+    const gstEnabled = !!details.gstEnabled;
     let sub = 0;
+    let itemDiscTotal = 0;
+    let taxTotal = 0;
+    let cgstTotal = 0;
+    let sgstTotal = 0;
+    let igstTotal = 0;
+
+    const sellerState = (company.state || '').trim().toLowerCase();
+    const placeOfSupply = (details.placeOfSupply || client.state || '').trim().toLowerCase();
+
+    const getCode = (stateStr) => {
+      const match = stateStr.match(/^(\d+)/);
+      return match ? match[1] : stateStr;
+    };
+
+    const sellerCode = getCode(sellerState);
+    const supplyCode = getCode(placeOfSupply);
+    const isSameState = sellerCode && supplyCode && sellerCode === supplyCode;
+
     items.forEach(item => {
-      sub += item.quantity * item.price;
+      const qty = Number(item.quantity) || 0;
+      const rate = Number(item.price) || 0;
+      const discountVal = Number(item.discount) || 0;
+      const itemSubtotal = qty * rate;
+      const taxable = Math.max(0, itemSubtotal - discountVal);
+      
+      sub += itemSubtotal;
+      itemDiscTotal += discountVal;
+
+      if (gstEnabled) {
+        const itemTaxRate = Number(item.tax) || Number(details.taxPercentage) || 0;
+        const itemTax = taxable * (itemTaxRate / 100);
+        taxTotal += itemTax;
+
+        if (isSameState) {
+          cgstTotal += itemTax / 2;
+          sgstTotal += itemTax / 2;
+        } else {
+          igstTotal += itemTax;
+        }
+      }
     });
 
-    const taxRate = Number(details.taxPercentage) / 100;
-    const discRate = Number(details.discount) / 100;
+    const docDiscountRate = Number(details.discount) || 0;
+    const docDiscountAmt = sub * (docDiscountRate / 100);
+    const finalDiscount = itemDiscTotal + docDiscountAmt;
 
-    const discountAmt = sub * discRate;
-    const taxableValue = sub - discountAmt;
-    const taxAmt = taxableValue * taxRate;
-    const grand = taxableValue + taxAmt;
+    const totalTaxable = Math.max(0, sub - finalDiscount);
+
+    let finalCgst = cgstTotal;
+    let finalSgst = sgstTotal;
+    let finalIgst = igstTotal;
+
+    if (docDiscountAmt > 0 && sub > 0) {
+      const ratio = totalTaxable / (sub - itemDiscTotal);
+      finalCgst *= ratio;
+      finalSgst *= ratio;
+      finalIgst *= ratio;
+    }
+
+    const finalTax = finalCgst + finalSgst + finalIgst;
+    const rawGrandTotal = totalTaxable + finalTax;
+    const grand = Math.round(rawGrandTotal);
+    const roundingAdjustment = Math.round((grand - rawGrandTotal) * 100) / 100;
 
     setTotals({
-      subtotal: Math.round(sub),
-      taxAmount: Math.round(taxAmt),
-      discountAmount: Math.round(discountAmt),
-      grandTotal: Math.round(grand)
+      subtotal: Math.round(sub * 100) / 100,
+      discountAmount: Math.round(finalDiscount * 100) / 100,
+      taxAmount: Math.round(finalTax * 100) / 100,
+      cgstAmount: Math.round(finalCgst * 100) / 100,
+      sgstAmount: Math.round(finalSgst * 100) / 100,
+      igstAmount: Math.round(finalIgst * 100) / 100,
+      grandTotal: grand,
+      roundingAdjustment: roundingAdjustment
     });
-  }, [items, details.taxPercentage, details.discount]);
+  }, [items, details.taxPercentage, details.discount, details.gstEnabled, details.placeOfSupply, client.state, company.state]);
 
   const updateCompany = useCallback((field, value) => {
     setCompany(prev => ({ ...prev, [field]: value }));
@@ -474,6 +647,127 @@ export function DocumentProvider({ children }) {
     }
     return false;
   }, []);
+  const fetchSubscriptionActive = useCallback(async () => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return;
+    try {
+      const res = await fetch('/api/subscriptions/active', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setSubscription(data);
+      }
+    } catch (err) {
+      console.error('Error fetching active subscription:', err);
+    }
+  }, []);
+
+  const upgradeSubscription = useCallback(async (planId, couponCode) => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return { success: false, error: 'Authorization required.' };
+    try {
+      const res = await fetch('/api/subscriptions/upgrade', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ planId, couponCode })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        await fetchSubscriptionActive(); // Refresh status
+        return { success: true, message: data.message };
+      } else {
+        return { success: false, error: data.error || 'Failed to upgrade plan.' };
+      }
+    } catch (err) {
+      console.error('Upgrade subscription context error:', err);
+      return { success: false, error: 'Connection failed.' };
+    }
+  }, [fetchSubscriptionActive]);
+
+  const checkAndLogDownload = useCallback(async (documentId, format) => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return { success: false, error: 'Authentication required.' };
+    try {
+      const res = await fetch('/api/downloads/check-and-log', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ documentId, format })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        await fetchSubscriptionActive(); // Refresh usage statistics
+        return { success: true, count: data.count, limit: data.limit };
+      } else {
+        return { success: false, error: data.error || 'Limit reached or validation error.' };
+      }
+    } catch (err) {
+      console.error('Check download logs context error:', err);
+      return { success: false, error: 'Network error checking download limits.' };
+    }
+  }, [fetchSubscriptionActive]);
+
+  const fetchSupportTickets = useCallback(async () => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return;
+    try {
+      const res = await fetch('/api/support-tickets', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setTickets(data);
+      }
+    } catch (err) {
+      console.error('Error loading tickets:', err);
+    }
+  }, []);
+
+  const createSupportTicket = useCallback(async (subject, message) => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return { success: false, error: 'Auth required.' };
+    try {
+      const res = await fetch('/api/support-tickets', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ subject, message })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        await fetchSupportTickets(); // reload user tickets
+        return { success: true };
+      }
+      return { success: false, error: data.error };
+    } catch (err) {
+      console.error('Create ticket error:', err);
+      return { success: false, error: 'Connection error.' };
+    }
+  }, [fetchSupportTickets]);
+
+  const fetchActiveAnnouncements = useCallback(async () => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return;
+    try {
+      const res = await fetch('/api/notifications/active', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setNotifications(data);
+      }
+    } catch (err) {
+      console.error('Error loading active announcements:', err);
+    }
+  }, []);
 
   return (
     <DocumentContext.Provider
@@ -520,7 +814,21 @@ export function DocumentProvider({ children }) {
         addDocument,
         addDraft,
         deleteDraft,
-        saveCompanyProfile
+        saveCompanyProfile,
+        subscription,
+        setSubscription,
+        templates,
+        setTemplates,
+        tickets,
+        setTickets,
+        notifications,
+        setNotifications,
+        fetchSubscriptionActive,
+        upgradeSubscription,
+        checkAndLogDownload,
+        fetchSupportTickets,
+        createSupportTicket,
+        fetchActiveAnnouncements
       }}
     >
       {children}

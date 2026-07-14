@@ -23,6 +23,45 @@ import {
   ChevronDown
 } from 'lucide-react';
 
+const GSTIN_STATE_MAP = {
+  '01': '01-Jammu & Kashmir',
+  '02': '02-Himachal Pradesh',
+  '03': '03-Punjab',
+  '04': '04-Chandigarh',
+  '05': '05-Uttarakhand',
+  '06': '06-Haryana',
+  '07': '07-Delhi',
+  '08': '08-Rajasthan',
+  '09': '09-Uttar Pradesh',
+  '10': '10-Bihar',
+  '11': '11-Sikkim',
+  '12': '12-Arunachal Pradesh',
+  '13': '13-Nagaland',
+  '14': '14-Manipur',
+  '15': '15-Mizoram',
+  '16': '16-Tripura',
+  '17': '17-Meghalaya',
+  '18': '18-Assam',
+  '19': '19-West Bengal',
+  '20': '20-Jharkhand',
+  '21': '21-Odisha',
+  '22': '22-Chhattisgarh',
+  '23': '23-Madhya Pradesh',
+  '24': '24-Gujarat',
+  '26': '26-Dadra & Nagar Haveli and Daman & Diu',
+  '27': '27-Maharashtra',
+  '29': '29-Karnataka',
+  '30': '30-Goa',
+  '31': '31-Lakshadweep',
+  '32': '32-Kerala',
+  '33': '33-Tamil Nadu',
+  '34': '34-Puducherry',
+  '35': '35-Andaman & Nicobar Islands',
+  '36': '36-Telangana',
+  '37': '37-Andhra Pradesh',
+  '38': '38-Ladakh'
+};
+
 export default function BuilderPage() {
   const { templateId } = useParams();
   const navigate = useNavigate();
@@ -47,7 +86,9 @@ export default function BuilderPage() {
     saveDraft,
     loadDraft,
     styling,
-    updateStyling
+    updateStyling,
+    subscription,
+    templates
   } = useDocument();
 
   useEffect(() => {
@@ -55,6 +96,19 @@ export default function BuilderPage() {
       navigate('/login');
     }
   }, [user, navigate]);
+
+  useEffect(() => {
+    if (templates && templates.length > 0 && templateId) {
+      const activeTemplate = templates.find(t => t.id === templateId);
+      if (activeTemplate && activeTemplate.is_premium === 1) {
+        const hasPremiumAccess = subscription?.plan?.premium_templates === 1;
+        if (!hasPremiumAccess) {
+          alert('This is a Premium template. Please upgrade your subscription to access it.');
+          navigate('/templates');
+        }
+      }
+    }
+  }, [templates, templateId, subscription, navigate]);
 
   const [step, setStep] = useState(1);
   const [activePane, setActivePane] = useState('form'); // 'form' or 'preview' for mobile view
@@ -91,6 +145,7 @@ export default function BuilderPage() {
       hsnCode: '',
       quantity: 1,
       price: 0,
+      discount: 0,
       tax: details.taxPercentage,
       amount: 0
     };
@@ -105,13 +160,49 @@ export default function BuilderPage() {
     setItems(items.map(item => {
       if (item.id === itemId) {
         const updatedItem = { ...item, [field]: value };
-        if (field === 'quantity' || field === 'price') {
-          updatedItem.amount = Number(updatedItem.quantity) * Number(updatedItem.price);
+        if (field === 'quantity' || field === 'price' || field === 'discount') {
+          const qty = Number(updatedItem.quantity) || 0;
+          const rate = Number(updatedItem.price) || 0;
+          const disc = Number(updatedItem.discount) || 0;
+          updatedItem.amount = qty * rate - disc;
         }
         return updatedItem;
       }
       return item;
     }));
+  };
+
+  const handleDocDateChange = (newDate) => {
+    updateDetails('date', newDate);
+    
+    if (details.docType === 'invoice') {
+      const dateObj = new Date(newDate);
+      const terms = details.paymentTerms || 'net-30';
+      let days = 0;
+      if (terms === 'net-15') days = 15;
+      else if (terms === 'net-30') days = 30;
+      else if (terms === 'net-45') days = 45;
+      else if (terms === 'net-60') days = 60;
+      
+      dateObj.setDate(dateObj.getDate() + days);
+      updateDetails('dueDate', dateObj.toISOString().split('T')[0]);
+    }
+  };
+
+  const handlePaymentTermsChange = (terms) => {
+    updateDetails('paymentTerms', terms);
+    
+    const dateStr = details.date || new Date().toISOString().split('T')[0];
+    const dateObj = new Date(dateStr);
+    let days = 0;
+    if (terms === 'due-on-receipt') days = 0;
+    else if (terms === 'net-15') days = 15;
+    else if (terms === 'net-30') days = 30;
+    else if (terms === 'net-45') days = 45;
+    else if (terms === 'net-60') days = 60;
+    
+    dateObj.setDate(dateObj.getDate() + days);
+    updateDetails('dueDate', dateObj.toISOString().split('T')[0]);
   };
 
   const handleSaveDraft = () => {
@@ -276,7 +367,17 @@ export default function BuilderPage() {
                     <input
                       type="text"
                       value={company.gstNumber}
-                      onChange={(e) => updateCompany('gstNumber', e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        updateCompany('gstNumber', val);
+                        if (val && val.length >= 2) {
+                          const stateCode = val.slice(0, 2);
+                          const stateName = GSTIN_STATE_MAP[stateCode];
+                          if (stateName) {
+                            updateCompany('state', stateName);
+                          }
+                        }
+                      }}
                       className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 uppercase"
                       placeholder="e.g. 27AAAAA1111A1Z1"
                     />
@@ -415,13 +516,26 @@ export default function BuilderPage() {
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Billing Address</label>
                   <textarea
-                    rows="3"
+                    rows="2"
                     value={client.address}
                     onChange={(e) => updateClient('address', e.target.value)}
                     className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
                     placeholder="Client Billing Address"
                   ></textarea>
                 </div>
+
+                {details.docType === 'invoice' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Shipping Address</label>
+                    <textarea
+                      rows="2"
+                      value={client.shippingAddress || ''}
+                      onChange={(e) => updateClient('shippingAddress', e.target.value)}
+                      className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                      placeholder="Client Shipping Destination (if different)"
+                    ></textarea>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
                   <div>
@@ -449,7 +563,17 @@ export default function BuilderPage() {
                     <input
                       type="text"
                       value={client.gstNumber}
-                      onChange={(e) => updateClient('gstNumber', e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        updateClient('gstNumber', val);
+                        if (val && val.length >= 2) {
+                          const stateCode = val.slice(0, 2);
+                          const stateName = GSTIN_STATE_MAP[stateCode];
+                          if (stateName) {
+                            updateClient('state', stateName);
+                          }
+                        }
+                      }}
                       className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 uppercase"
                       placeholder="Client GSTIN ID"
                     />
@@ -474,13 +598,37 @@ export default function BuilderPage() {
                   3. Document Details & Line Items
                 </h3>
 
+                {/* GST Toggle Banner */}
+                <div className="sm:col-span-3 flex items-center gap-3 bg-slate-550/5 p-4.5 rounded-2xl border border-slate-200/80">
+                  <input
+                    type="checkbox"
+                    id="gstEnabled"
+                    checked={!!details.gstEnabled}
+                    onChange={(e) => updateDetails('gstEnabled', e.target.checked)}
+                    className="w-4 h-4 rounded text-brand-blue focus:ring-brand-blue/30 cursor-pointer"
+                  />
+                  <label htmlFor="gstEnabled" className="text-xs font-extrabold text-slate-800 uppercase tracking-wide cursor-pointer select-none">
+                    Enable Indian GST Compliance Calculations
+                  </label>
+                </div>
+
                 {/* Doc details section */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-4 border-b border-slate-100">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Doc Type</label>
                     <select
                       value={details.docType}
-                      onChange={(e) => updateDetails('docType', e.target.value)}
+                      onChange={(e) => {
+                        updateDetails('docType', e.target.value);
+                        // Initialize correct sequential prefixes on toggle
+                        if (e.target.value === 'quotation') {
+                          updateDetails('number', `QT-${Date.now().toString().slice(-4)}`);
+                          updateDetails('status', 'Draft');
+                        } else {
+                          updateDetails('number', `INV-${Date.now().toString().slice(-4)}`);
+                          updateDetails('status', 'Draft');
+                        }
+                      }}
                       className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none focus:border-brand-blue"
                     >
                       <option value="invoice">Invoice</option>
@@ -514,28 +662,74 @@ export default function BuilderPage() {
                     <input
                       type="date"
                       value={details.date}
-                      onChange={(e) => updateDetails('date', e.target.value)}
+                      onChange={(e) => handleDocDateChange(e.target.value)}
                       className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Due Date</label>
-                    <input
-                      type="date"
-                      value={details.dueDate}
-                      onChange={(e) => updateDetails('dueDate', e.target.value)}
-                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Tax Percentage (%)</label>
-                    <input
-                      type="number"
-                      value={details.taxPercentage}
-                      onChange={(e) => updateDetails('taxPercentage', e.target.value)}
-                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
-                    />
-                  </div>
+
+                  {details.docType === 'quotation' ? (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Validity Date</label>
+                      <input
+                        type="date"
+                        value={details.validityDate || ''}
+                        onChange={(e) => updateDetails('validityDate', e.target.value)}
+                        className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Payment Terms</label>
+                        <select
+                          value={details.paymentTerms || 'net-30'}
+                          onChange={(e) => handlePaymentTermsChange(e.target.value)}
+                          className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none focus:border-brand-blue"
+                        >
+                          <option value="due-on-receipt">Due on Receipt</option>
+                          <option value="net-15">Net 15</option>
+                          <option value="net-30">Net 30</option>
+                          <option value="net-45">Net 45</option>
+                          <option value="net-60">Net 60</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Due Date</label>
+                        <input
+                          type="date"
+                          value={details.dueDate}
+                          onChange={(e) => updateDetails('dueDate', e.target.value)}
+                          className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {details.gstEnabled && details.docType === 'invoice' && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Place of Supply</label>
+                      <input
+                        type="text"
+                        value={details.placeOfSupply || ''}
+                        onChange={(e) => updateDetails('placeOfSupply', e.target.value)}
+                        className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                        placeholder="e.g. 34-Puducherry"
+                      />
+                    </div>
+                  )}
+
+                  {!details.gstEnabled && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Tax Percentage (%)</label>
+                      <input
+                        type="number"
+                        value={details.taxPercentage}
+                        onChange={(e) => updateDetails('taxPercentage', e.target.value)}
+                        className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                      />
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Discount (%)</label>
                     <input
@@ -543,16 +737,6 @@ export default function BuilderPage() {
                       value={details.discount}
                       onChange={(e) => updateDetails('discount', e.target.value)}
                       className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Place of Supply</label>
-                    <input
-                      type="text"
-                      value={details.placeOfSupply || ''}
-                      onChange={(e) => updateDetails('placeOfSupply', e.target.value)}
-                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
-                      placeholder="e.g. 34-Puducherry"
                     />
                   </div>
                 </div>
@@ -640,7 +824,17 @@ export default function BuilderPage() {
                               placeholder="e.g. 998361"
                             />
                           </div>
-                          {templateId.includes('gst') && (
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Discount Value</label>
+                            <input
+                              type="number"
+                              value={item.discount || 0}
+                              onChange={(e) => handleItemChange(item.id, 'discount', e.target.value)}
+                              className="w-full text-xs px-3 py-1.5 border border-slate-200 bg-white rounded-lg focus:outline-none text-right"
+                              placeholder="Discount (Rs)"
+                            />
+                          </div>
+                          {details.gstEnabled && (
                             <div>
                               <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">GST Rate (%)</label>
                               <input
@@ -664,14 +858,37 @@ export default function BuilderPage() {
                     </div>
                     {totals.discountAmount > 0 && (
                       <div className="flex justify-between text-emerald-600 font-semibold">
-                        <span>Discount ({details.discount}%):</span>
+                        <span>Total Discount:</span>
                         <span>-{details.currency} {totals.discountAmount.toLocaleString()}</span>
                       </div>
                     )}
-                    <div className="flex justify-between text-slate-600 font-medium">
-                      <span>Tax ({details.taxPercentage}%):</span>
-                      <span className="font-bold text-slate-900">{details.currency} {totals.taxAmount.toLocaleString()}</span>
-                    </div>
+                    {details.gstEnabled ? (
+                      <>
+                        {totals.cgstAmount > 0 && (
+                          <div className="flex justify-between text-slate-650 font-medium">
+                            <span>CGST:</span>
+                            <span className="font-bold text-slate-900">{details.currency} {totals.cgstAmount.toLocaleString()}</span>
+                          </div>
+                        )}
+                        {totals.sgstAmount > 0 && (
+                          <div className="flex justify-between text-slate-655 font-medium">
+                            <span>SGST:</span>
+                            <span className="font-bold text-slate-900">{details.currency} {totals.sgstAmount.toLocaleString()}</span>
+                          </div>
+                        )}
+                        {totals.igstAmount > 0 && (
+                          <div className="flex justify-between text-slate-655 font-medium">
+                            <span>IGST:</span>
+                            <span className="font-bold text-slate-900">{details.currency} {totals.igstAmount.toLocaleString()}</span>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="flex justify-between text-slate-655 font-medium">
+                        <span>Tax ({details.taxPercentage}%):</span>
+                        <span className="font-bold text-slate-900">{details.currency} {totals.taxAmount.toLocaleString()}</span>
+                      </div>
+                    )}
                     <hr className="border-slate-200 my-1" />
                     <div className="flex justify-between text-sm font-extrabold text-slate-950">
                       <span>Grand Total:</span>

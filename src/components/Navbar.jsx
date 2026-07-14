@@ -25,7 +25,8 @@ export default function Navbar() {
   const navLinks = user 
     ? [
         { name: 'Dashboard', path: '/dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
-        { name: 'Templates', path: '/templates', icon: <FileText className="w-4 h-4" /> }
+        { name: 'Templates', path: '/templates', icon: <FileText className="w-4 h-4" /> },
+        ...(user.role === 'superadmin' ? [{ name: 'Admin Panel', path: '/admin', icon: <User className="w-4 h-4" /> }] : [])
       ]
     : [];
 

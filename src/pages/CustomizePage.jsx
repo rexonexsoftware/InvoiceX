@@ -80,7 +80,9 @@ export default function CustomizePage() {
     styling,
     setStyling,
     saveDraft,
-    loadDraft
+    loadDraft,
+    subscription,
+    templates
   } = useDocument();
 
   useEffect(() => {
@@ -88,6 +90,19 @@ export default function CustomizePage() {
       navigate('/login');
     }
   }, [user, navigate]);
+
+  useEffect(() => {
+    if (templates && templates.length > 0 && templateId) {
+      const activeTemplate = templates.find(t => t.id === templateId);
+      if (activeTemplate && activeTemplate.is_premium === 1) {
+        const hasPremiumAccess = subscription?.plan?.premium_templates === 1;
+        if (!hasPremiumAccess) {
+          alert('This is a Premium template. Please upgrade your subscription to access it.');
+          navigate('/templates');
+        }
+      }
+    }
+  }, [templates, templateId, subscription, navigate]);
 
   // A4 dimensions at 1x scale: 800px width x 1130px height
   const [pageSize, setPageSize] = useState('A4'); // 'A4', 'Letter'
@@ -390,7 +405,7 @@ export default function CustomizePage() {
         type: 'company_details',
         name: 'Billed From Details',
         x: 50,
-        y: 135,
+        y: 230,
         width: 320,
         height: 155,
         rotation: 0,
@@ -551,6 +566,12 @@ export default function CustomizePage() {
       try {
         const draft = JSON.parse(saved);
         if (draft.canvasElements && draft.canvasElements.length > 0) {
+          // Auto-migrate company Y coordinate to align side-by-side with client details
+          const companyEl = draft.canvasElements.find(el => el.id === 'element-company');
+          const clientEl = draft.canvasElements.find(el => el.id === 'element-client');
+          if (companyEl && companyEl.y === 135 && clientEl && clientEl.y === 230) {
+            companyEl.y = 230;
+          }
           setElements(draft.canvasElements);
           setHistory([draft.canvasElements]);
           setHistoryIndex(0);
@@ -1647,10 +1668,9 @@ export default function CustomizePage() {
               Show Shortcuts
             </button>
           )}
-          
           {/* Zoom/Scale Wrapper */}
           <div
-            className="origin-top transition-transform shadow-2xl relative"
+            className="origin-top transition-transform shadow-2xl relative flex-shrink-0"
             style={{
               width: `${canvasWidth}px`,
               height: `${canvasHeight}px`,

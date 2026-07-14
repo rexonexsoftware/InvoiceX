@@ -112,13 +112,20 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
 
   const themeColor = getThemeColor();
 
-  // Template checks
+  // Fetch templates data from Context to match uploaded custom layouts/images
+  const { templates = [] } = useDocument();
+  const matchedTemplate = templates.find(t => t.id === templateId);
+
+  // Template layout checks (support dynamic layout presets uploaded from admin)
   const isQuote = details.docType === 'quotation';
-  const isGst = templateId.includes('gst');
-  const isMinimal = templateId === 'minimal' || templateId === 'service-quote';
-  const isCorporate = templateId === 'corporate' || templateId === 'business-proposal';
-  const isElegant = templateId === 'elegant';
-  const isPremium = templateId === 'premium-invoice';
+  const isGst = !!details.gstEnabled;
+
+  const currentLayoutType = matchedTemplate?.layout_type || templateId;
+
+  const isMinimal = currentLayoutType === 'minimal' || currentLayoutType === 'service-quote';
+  const isCorporate = currentLayoutType === 'corporate' || currentLayoutType === 'business-proposal';
+  const isElegant = currentLayoutType === 'elegant';
+  const isPremium = currentLayoutType === 'premium-invoice' || currentLayoutType === 'premium';
 
   // Styling properties for dragging in customize mode
   const getDragStyle = (elementName) => {
@@ -371,19 +378,28 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
           <h2 className="text-2xl font-extrabold uppercase tracking-tight" style={{ color: themeColor }}>
             {isQuote ? 'ESTIMATE / QUOTE' : 'TAX INVOICE'}
           </h2>
-          <div className="grid grid-cols-2 gap-x-3 text-xs mt-2 text-slate-655">
-            <span className="font-semibold text-slate-500 text-left sm:text-right">Document No:</span>
+          <div className="grid grid-cols-2 gap-x-3 text-xs mt-2 text-slate-655 font-semibold">
+            <span className="text-slate-500 text-left sm:text-right">Document No:</span>
             <span className="font-bold text-slate-900 text-right">{details.number}</span>
             
-            <span className="font-semibold text-slate-500 text-left sm:text-right">Date:</span>
+            <span className="text-slate-500 text-left sm:text-right">Date:</span>
             <span className="font-bold text-slate-900 text-right">{details.date}</span>
 
-            <span className="font-semibold text-slate-500 text-left sm:text-right">Due Date:</span>
-            <span className="font-bold text-slate-900 text-right">{details.dueDate}</span>
-
-            {details.placeOfSupply && (
+            {isQuote ? (
               <>
-                <span className="font-semibold text-slate-500 text-left sm:text-right">Place Of Supply:</span>
+                <span className="text-slate-500 text-left sm:text-right">Validity Date:</span>
+                <span className="font-bold text-slate-900 text-right">{details.validityDate || '—'}</span>
+              </>
+            ) : (
+              <>
+                <span className="text-slate-500 text-left sm:text-right">Due Date:</span>
+                <span className="font-bold text-slate-900 text-right">{details.dueDate || '—'}</span>
+              </>
+            )}
+
+            {details.gstEnabled && details.placeOfSupply && (
+              <>
+                <span className="text-slate-500 text-left sm:text-right">Place Of Supply:</span>
                 <span className="font-bold text-slate-900 text-right">{details.placeOfSupply}</span>
               </>
             )}
@@ -447,6 +463,13 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
             {client.gstNumber && <p>GSTIN: <span className="text-slate-800 uppercase">{client.gstNumber}</span></p>}
             {client.state && <p>State: <span className="text-slate-800">{client.state}</span></p>}
           </div>
+
+          {(client.shippingAddress && client.shippingAddress.trim() !== '') && (
+            <div className="mt-3.5 pt-3 border-t border-dashed border-slate-200">
+              <h4 className="font-bold text-[9px] uppercase tracking-wider text-slate-400 mb-0.5">Shipping Destination:</h4>
+              <p className="text-slate-600 leading-normal font-semibold whitespace-pre-wrap">{client.shippingAddress}</p>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -502,10 +525,10 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
               <tr className={`${tableHeadersClass()}`} style={headerStyle()}>
                 <th className={cellClass(true)}>#</th>
                 <th className={cellClass(true)}>Item & Description</th>
-                {isGst && <th className={cellClass(true)}>HSN/ SAC</th>}
+                {details.gstEnabled && <th className={cellClass(true)}>HSN/ SAC</th>}
                 <th className={`${cellClass(true)} text-right`}>Qty</th>
                 <th className={`${cellClass(true)} text-right`}>Rate</th>
-                {isGst && <th className={`${cellClass(true)} text-right`}>Tax</th>}
+                {details.gstEnabled && <th className={`${cellClass(true)} text-right`}>Tax</th>}
                 <th className={`${cellClass(true)} text-right`}>Amount</th>
               </tr>
             </thead>
@@ -518,14 +541,14 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
                       <p className="font-bold text-slate-900 text-sm">{item.name}</p>
                       {item.description && <p className="text-slate-500 mt-0.5 text-[11px] leading-relaxed">{item.description}</p>}
                     </td>
-                    {isGst && (
+                    {details.gstEnabled && (
                       <td className={`${cellClass()} text-slate-600 font-semibold`}>
                         {item.hsnCode || '—'}
                       </td>
                     )}
                     <td className={`${cellClass()} text-right font-bold text-slate-900`}>{item.quantity}</td>
                     <td className={`${cellClass()} text-right text-slate-600`}>{formatCurrency(item.price)}</td>
-                    {isGst && (
+                    {details.gstEnabled && (
                       <td className={`${cellClass()} text-right text-slate-500 font-semibold`}>
                         {item.tax}%
                       </td>
@@ -537,7 +560,7 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
                 ))
               ) : (
                 <tr>
-                  <td colSpan={isGst ? 7 : 5} className="py-8 text-center text-slate-400 font-semibold italic">
+                  <td colSpan={details.gstEnabled ? 7 : 5} className="py-8 text-center text-slate-400 font-semibold italic">
                     No line items added yet.
                   </td>
                 </tr>
@@ -603,15 +626,45 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
 
             {totals.discountAmount > 0 && (
               <div className="flex justify-between items-center text-slate-600 font-semibold">
-                <span>Discount ({details.discount}%):</span>
+                <span>Total Discount:</span>
                 <span className="font-bold text-emerald-600">-{formatCurrency(totals.discountAmount)}</span>
               </div>
             )}
 
-            <div className="flex justify-between items-center text-slate-600 font-semibold">
-              <span>Tax Amount ({details.taxPercentage}%):</span>
-              <span className="font-bold text-slate-800">{formatCurrency(totals.taxAmount)}</span>
-            </div>
+            {details.gstEnabled ? (
+              <>
+                {totals.cgstAmount > 0 && (
+                  <div className="flex justify-between items-center text-slate-600 font-semibold">
+                    <span>CGST:</span>
+                    <span className="font-bold text-slate-800">{formatCurrency(totals.cgstAmount)}</span>
+                  </div>
+                )}
+                {totals.sgstAmount > 0 && (
+                  <div className="flex justify-between items-center text-slate-600 font-semibold">
+                    <span>SGST:</span>
+                    <span className="font-bold text-slate-800">{formatCurrency(totals.sgstAmount)}</span>
+                  </div>
+                )}
+                {totals.igstAmount > 0 && (
+                  <div className="flex justify-between items-center text-slate-600 font-semibold">
+                    <span>IGST:</span>
+                    <span className="font-bold text-slate-800">{formatCurrency(totals.igstAmount)}</span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="flex justify-between items-center text-slate-600 font-semibold">
+                <span>Tax Amount ({details.taxPercentage}%):</span>
+                <span className="font-bold text-slate-800">{formatCurrency(totals.taxAmount)}</span>
+              </div>
+            )}
+
+            {totals.roundingAdjustment !== 0 && (
+              <div className="flex justify-between items-center text-slate-500 font-semibold text-[10.5px]">
+                <span>Rounding Adjustment:</span>
+                <span className="font-bold text-slate-700">{formatCurrency(totals.roundingAdjustment)}</span>
+              </div>
+            )}
 
             <hr className={isElegant ? 'border-amber-100 my-1' : 'border-slate-200 my-1'} />
 
@@ -707,9 +760,22 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
     <div
       id="invoice-mockup-printable"
       className={`${getWrapperClass()} ${getFontClass()} ${styling.fontSize}`}
-      style={{ backgroundColor: styling.bgColor }}
+      style={{ 
+        backgroundColor: styling.bgColor,
+        backgroundImage: matchedTemplate?.bg_image ? `url(${matchedTemplate.bg_image})` : undefined,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        backgroundRepeat: 'no-repeat'
+      }}
     >
       
+      {/* Dynamic Header Banner Uploaded from Super Admin */}
+      {matchedTemplate?.header_banner && (
+        <div className="w-full mb-4 pointer-events-none">
+          <img src={matchedTemplate.header_banner} className="w-full h-auto max-h-[140px] object-contain rounded-xl" alt="Header Banner" />
+        </div>
+      )}
+
       {/* 1. Watermark Layer — centered diagonally behind content */}
       {styling.watermarkText && (
         <div
@@ -745,6 +811,13 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
           {renderFooter()}
         </div>
       </div>
+
+      {/* Dynamic Footer Banner Uploaded from Super Admin */}
+      {matchedTemplate?.footer_banner && (
+        <div className="w-full mt-6 pointer-events-none">
+          <img src={matchedTemplate.footer_banner} className="w-full h-auto max-h-[120px] object-contain rounded-xl" alt="Footer Banner" />
+        </div>
+      )}
     </div>
   );
 }

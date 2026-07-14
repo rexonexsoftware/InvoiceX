@@ -86,9 +86,85 @@ export default function DashboardPage() {
     }
   };
 
-  const getStatusBadgeColor = (type) => {
-    if (type === 'invoice') return 'bg-blue-50 text-brand-blue border border-blue-100';
-    return 'bg-brand-mint/10 text-emerald-600 border border-brand-mint/20';
+  const getStatusColor = (status, type) => {
+    const s = (status || '').toLowerCase();
+    if (s === 'paid' || s === 'accepted') {
+      return 'bg-emerald-50 text-emerald-700 border border-emerald-100';
+    }
+    if (s === 'partially paid' || s === 'sent') {
+      return 'bg-amber-50 text-amber-700 border border-amber-100';
+    }
+    if (s === 'overdue' || s === 'rejected' || s === 'expired') {
+      return 'bg-rose-50 text-rose-700 border border-rose-100';
+    }
+    if (s === 'converted') {
+      return 'bg-indigo-50 text-indigo-700 border border-indigo-100';
+    }
+    return 'bg-slate-50 text-slate-700 border border-slate-200';
+  };
+
+  const handleConvertQuotation = async (quotationId) => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/documents/convert/${quotationId}`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        localStorage.setItem('invoicex_draft', JSON.stringify(data.invoiceData));
+        setTemplateId(data.invoiceData.templateId);
+        alert('Quotation successfully converted to Invoice Draft!');
+        navigate(`/builder/${data.invoiceData.templateId}`);
+      } else {
+        const err = await res.json();
+        alert(`Conversion failed: ${err.error || 'Unknown error'}`);
+      }
+    } catch (err) {
+      console.error('Error converting quotation:', err);
+      alert('Error converting quotation.');
+    }
+  };
+
+  const handleStatusChange = async (docId, newStatus) => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/documents/${docId}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ status: newStatus })
+      });
+      if (res.ok) {
+        window.location.reload();
+      } else {
+        const err = await res.json();
+        alert(`Failed to update status: ${err.error || 'Unknown error'}`);
+      }
+    } catch (err) {
+      console.error('Error updating status:', err);
+    }
+  };
+
+  const handleViewDocument = (doc) => {
+    if (doc.data) {
+      localStorage.setItem('invoicex_draft', JSON.stringify(doc.data));
+    } else {
+      localStorage.setItem('invoicex_draft', JSON.stringify({
+        templateId: doc.templateId,
+        company: company,
+        client: { name: doc.clientName, address: '' },
+        details: { number: doc.number, date: doc.date, docType: doc.type, currency: '₹', gstEnabled: true },
+        items: [{ name: 'Digital Marketing', quantity: 1, price: doc.amount }],
+        totals: { grandTotal: doc.amount, subtotal: doc.amount }
+      }));
+    }
+    setTemplateId(doc.templateId);
+    navigate('/preview');
   };
 
   return (
@@ -335,28 +411,28 @@ export default function DashboardPage() {
                         <div className="flex items-center gap-4">
                           <div className="text-right">
                             <p className="font-extrabold text-slate-900 text-sm">₹ {doc.amount.toLocaleString()}</p>
-                            <span className={`inline-block text-[8px] font-bold px-2 py-0.5 mt-1 rounded-full uppercase tracking-wider ${getStatusBadgeColor(doc.type)}`}>
-                              {doc.type}
+                            <span className={`inline-block text-[8px] font-bold px-2 py-0.5 mt-1 rounded-full uppercase tracking-wider ${getStatusColor(doc.status, doc.type)}`}>
+                              {doc.status || (doc.type === 'invoice' ? 'Issued' : 'Sent')}
                             </span>
                           </div>
-                          <button
-                            onClick={() => {
-                              localStorage.setItem('invoicex_draft', JSON.stringify({
-                                templateId: doc.templateId,
-                                company: company,
-                                client: { name: doc.clientName, address: '' },
-                                details: { number: doc.number, date: doc.date, docType: doc.type, currency: '₹' },
-                                items: [{ name: 'Digital Marketing', quantity: 1, price: doc.amount }],
-                                totals: { grandTotal: doc.amount, subtotal: doc.amount }
-                              }));
-                              setTemplateId(doc.templateId);
-                              navigate('/preview');
-                            }}
-                            className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500 cursor-pointer transition-colors"
-                            title="Preview File"
-                          >
-                            <ArrowUpRight className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-2">
+                            {doc.type === 'quotation' && (doc.status || 'Sent') === 'Accepted' && (
+                              <button
+                                onClick={() => handleConvertQuotation(doc.id)}
+                                className="px-2 py-1 bg-indigo-650 hover:bg-brand-blue text-white text-[9px] font-extrabold rounded-lg uppercase tracking-wide cursor-pointer transition-colors shadow-sm"
+                                title="Convert to Tax Invoice"
+                              >
+                                Convert
+                              </button>
+                            )}
+                            <button
+                              onClick={() => handleViewDocument(doc)}
+                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500 cursor-pointer transition-colors"
+                              title="Preview File"
+                            >
+                              <ArrowUpRight className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -444,6 +520,7 @@ export default function DashboardPage() {
                           <th className="p-4">Doc No.</th>
                           <th className="p-4">Client Name</th>
                           <th className="p-4">Date</th>
+                          <th className="p-4">Status & Tracking</th>
                           <th className="p-4 text-right">Grand Total</th>
                           <th className="p-4 text-center">Action</th>
                         </tr>
@@ -459,21 +536,44 @@ export default function DashboardPage() {
                             <td className="p-4 font-bold text-slate-900">{doc.number}</td>
                             <td className="p-4 font-semibold text-slate-800">{doc.clientName}</td>
                             <td className="p-4 text-slate-450 font-semibold">{doc.date}</td>
+                            <td className="p-4">
+                              <select
+                                value={doc.status || (doc.type === 'invoice' ? 'Issued' : 'Sent')}
+                                onChange={(e) => handleStatusChange(doc.id, e.target.value)}
+                                className={`text-[10px] font-bold px-2 py-1 rounded-lg border cursor-pointer focus:outline-none focus:border-brand-blue ${getStatusColor(doc.status, doc.type)}`}
+                              >
+                                {doc.type === 'invoice' ? (
+                                  <>
+                                    <option value="Issued">Issued</option>
+                                    <option value="Paid">Paid</option>
+                                    <option value="Partially Paid">Partially Paid</option>
+                                    <option value="Overdue">Overdue</option>
+                                    <option value="Cancelled">Cancelled</option>
+                                  </>
+                                ) : (
+                                  <>
+                                    <option value="Sent">Sent</option>
+                                    <option value="Accepted">Accepted</option>
+                                    <option value="Rejected">Rejected</option>
+                                    <option value="Expired">Expired</option>
+                                    <option value="Converted" disabled>Converted</option>
+                                  </>
+                                )}
+                              </select>
+                            </td>
                             <td className="p-4 text-right font-bold text-slate-900">₹ {doc.amount.toLocaleString()}</td>
-                            <td className="p-4 text-center">
+                            <td className="p-4 text-center flex items-center justify-center gap-1.5">
+                              {doc.type === 'quotation' && (doc.status || 'Sent') === 'Accepted' && (
+                                <button
+                                  onClick={() => handleConvertQuotation(doc.id)}
+                                  className="px-2 py-0.5 bg-indigo-600 hover:bg-brand-blue text-white text-[9px] font-extrabold rounded uppercase tracking-wider transition-colors cursor-pointer"
+                                  title="Convert to Invoice"
+                                >
+                                  Convert
+                                </button>
+                              )}
                               <button
-                                onClick={() => {
-                                  localStorage.setItem('invoicex_draft', JSON.stringify({
-                                    templateId: doc.templateId,
-                                    company: company,
-                                    client: { name: doc.clientName, address: '' },
-                                    details: { number: doc.number, date: doc.date, docType: doc.type, currency: '₹' },
-                                    items: [{ name: 'Digital Marketing', quantity: 1, price: doc.amount }],
-                                    totals: { grandTotal: doc.amount, subtotal: doc.amount }
-                                  }));
-                                  setTemplateId(doc.templateId);
-                                  navigate('/preview');
-                                }}
+                                onClick={() => handleViewDocument(doc)}
                                 className="inline-flex items-center gap-1 text-[10px] font-bold text-brand-blue hover:underline cursor-pointer"
                               >
                                 View <ArrowUpRight className="w-3 h-3" />
