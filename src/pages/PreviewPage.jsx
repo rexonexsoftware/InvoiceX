@@ -42,6 +42,29 @@ export default function PreviewPage() {
 
   const [showLimitModal, setShowLimitModal] = useState(false);
   const [limitExceededError, setLimitExceededError] = useState('');
+  const [isCustomizationEnabled, setIsCustomizationEnabled] = useState(true);
+
+  React.useEffect(() => {
+    const fetchFeatureFlags = async () => {
+      try {
+        const token = localStorage.getItem('invoicex_token');
+        if (!token) return;
+        const res = await fetch('/api/feature-flags', {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (res.ok) {
+          const flags = await res.json();
+          const customizationFlag = flags.find(f => f.flag_key === 'template_customization');
+          if (customizationFlag) {
+            setIsCustomizationEnabled(customizationFlag.is_enabled === 1);
+          }
+        }
+      } catch (err) {
+        console.error('Error fetching feature flags:', err);
+      }
+    };
+    fetchFeatureFlags();
+  }, []);
 
   React.useEffect(() => {
     if (!user) {
@@ -380,19 +403,23 @@ export default function PreviewPage() {
               </button>
             </div>
 
-            <span className="h-5 w-[1px] bg-slate-200 hidden sm:inline" />
+            {isCustomizationEnabled && (
+              <>
+                <span className="h-5 w-[1px] bg-slate-200 hidden sm:inline" />
 
-            {/* Customize layout */}
-            <button
-              onClick={() => {
-                const docId = details.number ? `draft-${details.number.replace(/\s+/g, '')}` : `draft-${Date.now()}`;
-                navigate(`/customize/${docId}`);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 border border-blue-200 hover:border-blue-300 bg-blue-50/50 hover:bg-blue-50 text-xs font-bold text-blue-700 rounded-xl transition-all cursor-pointer shadow-sm hover:shadow"
-            >
-              <Settings2 className="w-3.5 h-3.5" />
-              <span>Customize Design</span>
-            </button>
+                {/* Customize layout */}
+                <button
+                  onClick={() => {
+                    const docId = details.number ? `draft-${details.number.replace(/\s+/g, '')}` : `draft-${Date.now()}`;
+                    navigate(`/customize/${docId}`);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 border border-blue-200 hover:border-blue-300 bg-blue-50/50 hover:bg-blue-50 text-xs font-bold text-blue-700 rounded-xl transition-all cursor-pointer shadow-sm hover:shadow"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span>Customize Design</span>
+                </button>
+              </>
+            )}
 
             {/* Download dropdown */}
             <div className="relative">

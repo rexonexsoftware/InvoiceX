@@ -1,0 +1,116 @@
+<div class="glow-invoice-wrapper">
+  <!-- Top Accent Line -->
+  <div class="glow-accent-bar"></div>
+
+  <!-- Header -->
+  <div class="glow-header">
+    <div>
+      <div class="glow-status-pill">ELECTRONIC INVOICE</div>
+      <h1 class="glow-invoice-title">#{{ invoice_number }}</h1>
+      <p class="glow-date-line">Issued: {{ invoice_date }} &bull; Due: {{ due_date }}</p>
+    </div>
+    <div class="glow-brand-col">
+      <div class="glow-logo-mark">⚡</div>
+      <div class="glow-brand-text">
+        <h2 class="glow-company-name">{{ company.name }}</h2>
+        <p class="glow-company-email">{{ company.email }}</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Grid Details -->
+  <div class="glow-details-grid">
+    <div class="glow-detail-card">
+      <span class="glow-card-label">FROM</span>
+      <h3 class="glow-card-title">{{ company.name }}</h3>
+      <p class="glow-card-text">{{ company.address }}</p>
+    </div>
+    <div class="glow-detail-card">
+      <span class="glow-card-label">TO</span>
+      <h3 class="glow-card-title">{{ client.name }}</h3>
+      <p class="glow-card-text">{{ client.email }}</p>
+      <p class="glow-card-text">{{ client.address }}</p>
+    </div>
+  </div>
+
+  <!-- Table Section -->
+  <div class="glow-table-container">
+    <table class="glow-table">
+      <thead>
+        <tr>
+          <th style="text-align: center; width: 8%;">ID</th>
+          <th style="text-align: left; width: 52%;">Line Item & Details</th>
+          <th style="text-align: right; width: 12%;">Qty</th>
+          <th style="text-align: right; width: 14%;">Rate</th>
+          <th style="text-align: right; width: 14%;">Amount</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td style="text-align: center;" class="glow-dim-text">{{ item.index_1 }}</td>
+          <td>
+            <div class="glow-item-name">{{ item.name }}</div>
+            {% if item.description %}
+            <div class="glow-item-desc">{{ item.description }}</div>
+            {% endif %}
+          </td>
+          <td style="text-align: right;">{{ item.quantity }}</td>
+          <td style="text-align: right;">{{ item.price }}</td>
+          <td style="text-align: right;" class="glow-item-amount">{{ item.amount }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Footer & Totals Panel -->
+  <div class="glow-footer-section">
+    <div class="glow-notes-panel">
+      {% if notes %}
+      <div class="glow-notes-block">
+        <span class="glow-card-label">MEMO / NOTES</span>
+        <p class="glow-memo-text">{{ notes }}</p>
+      </div>
+      {% endif %}
+      
+      {% if terms %}
+      <div class="glow-notes-block" style="margin-top: 16px;">
+        <span class="glow-card-label">TERMS & CONDITIONS</span>
+        <p class="glow-memo-text">{{ terms }}</p>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="glow-totals-panel">
+      <div class="glow-total-row">
+        <span class="glow-dim-text">Subtotal</span>
+        <span>{{ subtotal }}</span>
+      </div>
+      {% if discount %}
+      <div class="glow-total-row glow-discount-line">
+        <span>Discount</span>
+        <span>- {{ discount }}</span>
+      </div>
+      {% endif %}
+      {% if tax %}
+      <div class="glow-total-row">
+        <span class="glow-dim-text">Estimated Tax</span>
+        <span>{{ tax }}</span>
+      </div>
+      {% endif %}
+      <div class="glow-total-divider"></div>
+      <div class="glow-grand-total">
+        <span>Total Amount</span>
+        <span class="glow-emerald-text">{{ grand_total }}</span>
+      </div>
+
+      {% if signature %}
+      <div class="glow-signature-wrapper">
+        <div class="glow-signature-line">{{ signature }}</div>
+        <span class="glow-card-label" style="display: block; margin-top: 4px;">Authorized Signatory</span>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>

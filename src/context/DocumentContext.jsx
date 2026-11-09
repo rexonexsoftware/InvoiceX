@@ -39,7 +39,11 @@ const DEFAULT_DETAILS = {
   placeOfSupply: '34-Puducherry',
   paymentTerms: 'net-30',
   gstEnabled: true,
-  status: 'Draft'
+  status: 'Draft',
+  shippingCharge: 0,
+  otherCharge: 0,
+  cessRate: 0,
+  paidAmount: 0
 };
 
 const DEFAULT_ITEMS = [
@@ -113,6 +117,26 @@ export function DocumentProvider({ children }) {
     const saved = localStorage.getItem('invoicex_user');
     return saved ? JSON.parse(saved) : null;
   });
+
+  // Dark/Light Mode Theme State
+  const [theme, setTheme] = useState(() => {
+    const saved = localStorage.getItem('invoicex_theme');
+    return saved ? saved : 'light';
+  });
+
+  useEffect(() => {
+    const root = window.document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    localStorage.setItem('invoicex_theme', theme);
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme(prev => (prev === 'light' ? 'dark' : 'light'));
+  }, []);
 
   // Recent generated documents and drafts lists
   const [documents, setDocuments] = useState([]);
@@ -489,6 +513,11 @@ export function DocumentProvider({ children }) {
     let sgstTotal = 0;
     let igstTotal = 0;
 
+    const shippingCharge = Number(details.shippingCharge) || 0;
+    const otherCharge = Number(details.otherCharge) || 0;
+    const cessRate = Number(details.cessRate) || 0;
+    const paidAmount = Number(details.paidAmount) || 0;
+
     const sellerState = (company.state || '').trim().toLowerCase();
     const placeOfSupply = (details.placeOfSupply || client.state || '').trim().toLowerCase();
 
@@ -543,21 +572,31 @@ export function DocumentProvider({ children }) {
     }
 
     const finalTax = finalCgst + finalSgst + finalIgst;
-    const rawGrandTotal = totalTaxable + finalTax;
+    const cessAmount = totalTaxable * (cessRate / 100);
+
+    const rawGrandTotal = totalTaxable + finalTax + cessAmount + shippingCharge + otherCharge;
     const grand = Math.round(rawGrandTotal);
     const roundingAdjustment = Math.round((grand - rawGrandTotal) * 100) / 100;
+    const balanceDue = grand - paidAmount;
 
     setTotals({
       subtotal: Math.round(sub * 100) / 100,
       discountAmount: Math.round(finalDiscount * 100) / 100,
+      taxableAmount: Math.round(totalTaxable * 100) / 100,
       taxAmount: Math.round(finalTax * 100) / 100,
       cgstAmount: Math.round(finalCgst * 100) / 100,
       sgstAmount: Math.round(finalSgst * 100) / 100,
       igstAmount: Math.round(finalIgst * 100) / 100,
+      cessAmount: Math.round(cessAmount * 100) / 100,
+      shippingCharge,
+      otherCharge,
+      cessRate,
       grandTotal: grand,
-      roundingAdjustment: roundingAdjustment
+      roundingAdjustment: roundingAdjustment,
+      paidAmount,
+      balanceDue
     });
-  }, [items, details.taxPercentage, details.discount, details.gstEnabled, details.placeOfSupply, client.state, company.state]);
+  }, [items, details.taxPercentage, details.discount, details.gstEnabled, details.placeOfSupply, details.shippingCharge, details.otherCharge, details.cessRate, details.paidAmount, client.state, company.state]);
 
   const updateCompany = useCallback((field, value) => {
     setCompany(prev => ({ ...prev, [field]: value }));
@@ -828,7 +867,9 @@ export function DocumentProvider({ children }) {
         checkAndLogDownload,
         fetchSupportTickets,
         createSupportTicket,
-        fetchActiveAnnouncements
+        fetchActiveAnnouncements,
+        theme,
+        toggleTheme
       }}
     >
       {children}

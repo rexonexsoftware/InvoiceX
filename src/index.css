@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@variant dark (&:where(.dark, .dark *));
+
 @theme {
   --color-brand-blue: #007BFF;
   --color-brand-cyan: #00C6FF;
@@ -38,6 +40,9 @@
   body {
     @apply font-sans antialiased text-brand-black bg-white transition-colors duration-300;
   }
+  html.dark body {
+    @apply text-slate-100 bg-slate-950;
+  }
 }
 
 /* Custom styles for animations and premium gradient glows */
@@ -53,4 +58,64 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.5);
+}
+
+/* Global Dark Mode Overrides for instant high-quality transformation */
+html.dark {
+  color-scheme: dark;
+}
+
+html.dark body {
+  background-color: #0f172a !important; /* slate-900 */
+  color: #f8fafc !important; /* slate-50 */
+}
+
+html.dark .bg-white {
+  background-color: #1e293b !important; /* slate-800 */
+}
+
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/50,
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-100 {
+  background-color: #0f172a !important; /* slate-900 */
+}
+
+html.dark .border-slate-200,
+html.dark .border-slate-200\/50,
+html.dark .border-slate-100 {
+  border-color: #334155 !important; /* slate-700 */
+}
+
+html.dark .text-slate-900,
+html.dark .text-slate-800,
+html.dark .text-slate-750,
+html.dark .text-slate-850,
+html.dark .text-slate-950 {
+  color: #f8fafc !important; /* slate-50 */
+}
+
+html.dark .text-slate-700,
+html.dark .text-slate-650,
+html.dark .text-slate-655,
+html.dark .text-slate-600 {
+  color: #cbd5e1 !important; /* slate-300 */
+}
+
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: #94a3b8 !important; /* slate-400 */
+}
+
+html.dark .glassmorphism {
+  background: rgba(30, 41, 59, 0.7) !important;
+  border-color: rgba(255, 255, 255, 0.15) !important;
+}
+
+html.dark input,
+html.dark select,
+html.dark textarea {
+  background-color: #0f172a !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
 }

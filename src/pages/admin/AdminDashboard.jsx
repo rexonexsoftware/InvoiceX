@@ -83,7 +83,8 @@ export default function AdminDashboard() {
   const [editPlanData, setEditPlanData] = useState(null);
   
   const [showAddTemplateModal, setShowAddTemplateModal] = useState(false);
-  const [newTemplateData, setNewTemplateData] = useState({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '' });
+  const [isEditingTemplate, setIsEditingTemplate] = useState(false);
+  const [newTemplateData, setNewTemplateData] = useState({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '', preview_image: '', html: '', css: '', version: '1.0.0' });
   
   const [showAddCouponModal, setShowAddCouponModal] = useState(false);
   const [newCouponData, setNewCouponData] = useState({ code: '', discount_type: 'percent', discount_value: 0, expiry_date: '', is_active: 1 });
@@ -279,14 +280,19 @@ export default function AdminDashboard() {
   const handleAddTemplateSubmit = async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/templates', {
+      const res = await fetch('/api/admin/templates/upload', {
         method: 'POST',
         headers: getHeaders(),
-        body: JSON.stringify(newTemplateData)
+        body: JSON.stringify({
+          ...newTemplateData,
+          metadata: {
+            placeholders: ['company_name', 'customer_name', 'invoice_number', 'invoice_date', 'due_date', 'subtotal', 'tax', 'discount', 'grand_total', 'items']
+          }
+        })
       });
       if (res.ok) {
         setShowAddTemplateModal(false);
-        setNewTemplateData({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '' });
+        setNewTemplateData({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '', preview_image: '', html: '', css: '', version: '1.0.0' });
         fetchAllData();
       } else {
         const data = await res.json();
@@ -310,6 +316,46 @@ export default function AdminDashboard() {
     } catch (err) {
       console.error(err);
     }
+  };
+
+  const handleEditTemplateClick = async (template) => {
+    setIsEditingTemplate(true);
+    let htmlContent = '';
+    let cssContent = '';
+    let versionTag = '1.0.0';
+    
+    try {
+      const res = await fetch(`/api/templates/${template.id}/version/1.0.0`);
+      if (res.ok) {
+        const data = await res.json();
+        htmlContent = data.html || '';
+        cssContent = data.css || '';
+        versionTag = data.version || '1.0.0';
+      }
+    } catch (err) {
+      console.warn('Failed to load version details:', err);
+    }
+    
+    setNewTemplateData({
+      id: template.id,
+      name: template.name,
+      type: template.type,
+      tag: template.tag || '',
+      description: template.description || '',
+      is_premium: template.is_premium === 1 ? 1 : 0,
+      bg_gradient: template.bg_gradient || '',
+      border_color: template.border_color || '',
+      layout_type: template.layout_type || 'gst-invoice',
+      bg_image: template.bg_image || '',
+      header_banner: template.header_banner || '',
+      footer_banner: template.footer_banner || '',
+      preview_image: template.preview_image || '',
+      html: htmlContent,
+      css: cssContent,
+      version: versionTag
+    });
+    
+    setShowAddTemplateModal(true);
   };
 
   const handleAddCouponSubmit = async (e) => {
@@ -977,7 +1023,11 @@ export default function AdminDashboard() {
                     <div className="flex justify-between items-center bg-white border border-slate-200 p-5 rounded-3xl shadow-sm">
                       <span className="text-xs font-black text-slate-950 uppercase tracking-widest">Active Design Layout Templates ({templatesList.length})</span>
                       <button
-                        onClick={() => setShowAddTemplateModal(true)}
+                        onClick={() => {
+                          setIsEditingTemplate(false);
+                          setNewTemplateData({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '', preview_image: '', html: '', css: '', version: '1.0.0' });
+                          setShowAddTemplateModal(true);
+                        }}
                         className="inline-flex items-center gap-1.5 px-4.5 py-2.5 rounded-xl bg-slate-950 hover:bg-brand-blue text-white text-xs font-bold cursor-pointer transition-colors shadow-sm"
                       >
                         <Plus className="w-4 h-4" />
@@ -1019,6 +1069,13 @@ export default function AdminDashboard() {
                                   )}
                                 </td>
                                 <td className="p-4 text-center flex items-center justify-center gap-1.5">
+                                  <button
+                                    onClick={() => handleEditTemplateClick(temp)}
+                                    className="p-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-500 hover:text-slate-900 cursor-pointer"
+                                    title="Edit Template"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </button>
                                   <button
                                     onClick={() => handleDeleteTemplate(temp.id)}
                                     className="p-1.5 border border-slate-200 rounded-lg hover:bg-rose-50 text-slate-405 hover:text-rose-650 cursor-pointer"
@@ -1701,7 +1758,7 @@ export default function AdminDashboard() {
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl text-left border border-slate-200 animate-fadeIn max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center mb-6">
-              <h3 className="text-base font-black text-slate-950">Add Dynamic Template</h3>
+              <h3 className="text-base font-black text-slate-950">{isEditingTemplate ? 'Edit Template Details' : 'Add Dynamic Template'}</h3>
               <button onClick={() => setShowAddTemplateModal(false)} className="p-1 rounded-full hover:bg-slate-50 text-slate-400 hover:text-slate-950 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
@@ -1714,9 +1771,10 @@ export default function AdminDashboard() {
                   <input
                     type="text"
                     required
+                    disabled={isEditingTemplate}
                     value={newTemplateData.id}
                     onChange={(e) => setNewTemplateData({ ...newTemplateData, id: e.target.value.toLowerCase().replace(/\s+/g, '-') })}
-                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
+                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold disabled:opacity-60 disabled:bg-slate-100"
                     placeholder="e.g. corporate-gold"
                   />
                 </div>
@@ -1768,6 +1826,48 @@ export default function AdminDashboard() {
                 ></textarea>
               </div>
 
+              {/* High-priority Marketplace Cover Image Uploader */}
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Marketplace Cover/Preview Image</label>
+                <div className="relative w-full border border-dashed border-slate-300 rounded-2xl flex items-center justify-between bg-slate-50 px-4 py-3.5 cursor-pointer hover:bg-slate-100 transition-colors">
+                  <div className="flex items-center gap-3">
+                    {newTemplateData.preview_image ? (
+                      <img src={newTemplateData.preview_image} className="w-12 h-16 object-cover rounded-lg border border-slate-200 shadow-sm" alt="Preview" />
+                    ) : (
+                      <div className="w-12 h-16 bg-slate-200 rounded-lg flex items-center justify-center text-[9px] text-slate-400 font-extrabold uppercase">Mock</div>
+                    )}
+                    <div className="text-left">
+                      <span className="text-xs font-bold text-slate-800 block">
+                        {newTemplateData.preview_image ? '✓ Custom Catalog Cover Loaded' : 'Upload Catalog Cover Image'}
+                      </span>
+                      <span className="text-[9px] text-slate-400 font-bold block mt-0.5">Recommended aspect ratio: 3:4 (e.g. 300x400)</span>
+                    </div>
+                  </div>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const file = e.target.files[0];
+                      if (file) {
+                        const r = new FileReader();
+                        r.onloadend = () => setNewTemplateData(prev => ({ ...prev, preview_image: r.result }));
+                        r.readAsDataURL(file);
+                      }
+                    }}
+                    className="absolute inset-0 opacity-0 cursor-pointer"
+                  />
+                  {newTemplateData.preview_image && (
+                    <button 
+                      type="button" 
+                      onClick={(e) => { e.stopPropagation(); e.preventDefault(); setNewTemplateData(prev => ({ ...prev, preview_image: '' })); }} 
+                      className="text-xs text-rose-500 font-bold hover:text-rose-700 cursor-pointer z-10 px-3 py-1.5 bg-rose-50 rounded-xl border border-rose-100 shadow-sm transition-colors"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Tailwind Gradient Classes</label>
@@ -1807,8 +1907,67 @@ export default function AdminDashboard() {
                 </select>
               </div>
 
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Version</label>
+                  <input
+                    type="text"
+                    required
+                    value={newTemplateData.version || '1.0.0'}
+                    onChange={(e) => setNewTemplateData({ ...newTemplateData, version: e.target.value })}
+                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
+                    placeholder="1.0.0"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Upload template.html</label>
+                  <div className="relative w-full border border-dashed border-slate-300 rounded-xl flex items-center justify-center bg-slate-50 px-3 py-2.5 cursor-pointer hover:bg-slate-100">
+                    <span className="text-[10px] text-slate-500 font-bold truncate">
+                      {newTemplateData.html ? '✓ Loaded HTML' : 'Choose html file'}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".html,.txt"
+                      required={!isEditingTemplate && !newTemplateData.html}
+                      onChange={(e) => {
+                        const file = e.target.files[0];
+                        if (file) {
+                          const reader = new FileReader();
+                          reader.onload = (event) => setNewTemplateData(prev => ({ ...prev, html: event.target.result }));
+                          reader.readAsText(file);
+                        }
+                      }}
+                      className="absolute inset-0 opacity-0 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Upload styles.css</label>
+                <div className="relative w-full border border-dashed border-slate-300 rounded-xl flex items-center justify-center bg-slate-50 px-3 py-2.5 cursor-pointer hover:bg-slate-100">
+                  <span className="text-[10px] text-slate-500 font-bold truncate">
+                    {newTemplateData.css ? '✓ Loaded CSS' : 'Choose css file'}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".css,.txt"
+                    required={!isEditingTemplate && !newTemplateData.css}
+                    onChange={(e) => {
+                      const file = e.target.files[0];
+                      if (file) {
+                        const reader = new FileReader();
+                        reader.onload = (event) => setNewTemplateData(prev => ({ ...prev, css: event.target.result }));
+                        reader.readAsText(file);
+                      }
+                    }}
+                    className="absolute inset-0 opacity-0 cursor-pointer"
+                  />
+                </div>
+              </div>
+
               <div className="space-y-3 p-3 bg-slate-50 rounded-2xl border border-slate-200/50">
-                <span className="text-[10px] font-black text-slate-550 uppercase tracking-wider block">Custom Uploaded Banners & Backgrounds</span>
+                <span className="text-[10px] font-black text-slate-555 uppercase tracking-wider block">Custom Uploaded Banners & Backgrounds</span>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="flex flex-col items-center">
                     <label className="block text-[8px] font-bold text-slate-450 uppercase mb-1">Header Banner</label>

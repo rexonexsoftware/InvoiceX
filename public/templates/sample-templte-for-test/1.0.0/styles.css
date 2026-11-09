@@ -1,0 +1,263 @@
+/* Minimal Indigo Luxe Invoice Stylesheet */
+
+.luxe-invoice-wrapper {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  color: #1e293b;
+  line-height: 1.5;
+  background-color: #ffffff;
+  padding: 10px;
+}
+
+/* Header Section */
+.luxe-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+}
+
+.luxe-brand-section {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.luxe-logo-placeholder {
+  width: 46px;
+  height: 46px;
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+  color: #ffffff;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 18px;
+  letter-spacing: -0.5px;
+  box-shadow: 0 4px 10px rgba(79, 70, 229, 0.15);
+}
+
+.luxe-company-name {
+  font-size: 20px;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0;
+  letter-spacing: -0.5px;
+}
+
+.luxe-company-meta {
+  font-size: 11px;
+  color: #64748b;
+  margin: 2px 0 0 0;
+  font-weight: 500;
+}
+
+.luxe-title-section {
+  text-align: right;
+}
+
+.luxe-badge {
+  display: inline-block;
+  background-color: #f1f5f9;
+  color: #4f46e5;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  text-transform: uppercase;
+}
+
+.luxe-invoice-number {
+  font-size: 18px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 4px 0 0 0;
+}
+
+/* Dividers */
+.luxe-divider {
+  height: 1px;
+  background: linear-gradient(to right, #4f46e5 0%, #f1f5f9 100%);
+  margin-bottom: 24px;
+}
+
+.luxe-divider-thin {
+  height: 1px;
+  background-color: #e2e8f0;
+  margin: 12px 0;
+}
+
+/* Info Grid */
+.luxe-details-grid {
+  display: grid;
+  grid-template-cols: 1.2fr 1.2fr 1fr;
+  gap: 16px;
+  margin-bottom: 32px;
+}
+
+.luxe-section-title {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: #94a3b8;
+  margin: 0 0 8px 0;
+}
+
+.luxe-text-bold {
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e293b;
+  margin: 0 0 4px 0;
+}
+
+.luxe-text-muted {
+  font-size: 11px;
+  color: #64748b;
+  margin: 0 0 3px 0;
+  font-weight: 500;
+}
+
+.luxe-dates {
+  display: flex;
+  flex-col: column;
+  justify-content: flex-start;
+  align-items: flex-end;
+  text-align: right;
+}
+
+.luxe-label {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.luxe-value {
+  font-size: 11px;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+/* Items Table */
+.luxe-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 32px;
+}
+
+.luxe-table th {
+  background-color: #f8fafc;
+  color: #475569;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 10px 14px;
+  border-bottom: 2px solid #e2e8f0;
+}
+
+.luxe-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 12px;
+  color: #334155;
+  vertical-align: top;
+}
+
+.luxe-cell-index {
+  color: #94a3b8;
+  font-weight: 600;
+  text-align: center;
+}
+
+.luxe-item-name {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.luxe-item-desc {
+  font-size: 10px;
+  color: #64748b;
+  margin-top: 3px;
+  font-weight: 500;
+}
+
+.luxe-cell-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.luxe-cell-bold {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+/* Totals & Notes Section */
+.luxe-summary-section {
+  display: grid;
+  grid-template-cols: 1.4fr 1fr;
+  gap: 32px;
+}
+
+.luxe-notes-text {
+  font-size: 11px;
+  color: #64748b;
+  line-height: 1.6;
+  margin: 0;
+  font-weight: 500;
+  background-color: #f8fafc;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #f1f5f9;
+}
+
+.luxe-total-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #475569;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.luxe-discount-val {
+  color: #10b981;
+}
+
+.luxe-grand-total-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 15px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+/* Signature block */
+.luxe-signature-area {
+  margin-top: 32px;
+  text-align: right;
+}
+
+.luxe-signature-line {
+  display: inline-block;
+  font-family: 'Playfair Display', Georgia, serif;
+  font-style: italic;
+  font-size: 18px;
+  color: #4f46e5;
+  border-bottom: 1.5px solid #e2e8f0;
+  padding-bottom: 4px;
+  min-width: 140px;
+  text-align: center;
+}
+
+.luxe-signature-title {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #94a3b8;
+  letter-spacing: 0.5px;
+  margin-top: 6px;
+}

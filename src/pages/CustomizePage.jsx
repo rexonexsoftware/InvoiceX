@@ -5,6 +5,7 @@ import { downloadAsPDF, downloadAsImage, downloadAsDocx } from '../utils/exportU
 import CanvasElementWrapper from '../components/CanvasElementWrapper';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import { renderTemplate } from '../utils/templateParser';
 import {
   ArrowLeft,
   RotateCcw,
@@ -92,6 +93,29 @@ export default function CustomizePage() {
   }, [user, navigate]);
 
   useEffect(() => {
+    const checkCustomizationFlag = async () => {
+      try {
+        const token = localStorage.getItem('invoicex_token');
+        if (!token) return;
+        const res = await fetch('/api/feature-flags', {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (res.ok) {
+          const flags = await res.json();
+          const customizationFlag = flags.find(f => f.flag_key === 'template_customization');
+          if (customizationFlag && customizationFlag.is_enabled !== 1) {
+            alert('Customization is currently disabled by administrator.');
+            navigate('/dashboard');
+          }
+        }
+      } catch (err) {
+        console.error('Error fetching feature flags:', err);
+      }
+    };
+    checkCustomizationFlag();
+  }, [navigate]);
+
+  useEffect(() => {
     if (templates && templates.length > 0 && templateId) {
       const activeTemplate = templates.find(t => t.id === templateId);
       if (activeTemplate && activeTemplate.is_premium === 1) {
@@ -118,6 +142,9 @@ export default function CustomizePage() {
   // Element states
   const [elements, setElements] = useState([]);
   const [selectedElementId, setSelectedElementId] = useState(null);
+  const [customTemplate, setCustomTemplate] = useState(null);
+  const [templateAccentColor, setTemplateAccentColor] = useState('#10b981');
+  const [templateTextColor, setTemplateTextColor] = useState('#e2e8f0');
   
   // Undo/Redo states
   const [history, setHistory] = useState([]);
@@ -553,6 +580,46 @@ export default function CustomizePage() {
     setHistory([defaults]);
     setHistoryIndex(0);
   }, []);
+
+  // Fetch custom template files if current templateId is dynamic
+  useEffect(() => {
+    const builtInTemplates = [
+      'modern-blue', 'corporate', 'elegant', 'minimal', 'gst-invoice', 'premium-invoice',
+      'cyberpunk-dark', 'swiss-modern', 'luxury-gold', 'split-sidebar', 'glassmorphism', 'retro-kraft',
+      'prof-quote', 'business-proposal', 'service-quote', 'gst-quotation'
+    ];
+    if (templateId && !builtInTemplates.includes(templateId)) {
+      fetch(`/api/templates/${templateId}/version/1.0.0`)
+        .then(res => {
+          if (res.ok) return res.json();
+          throw new Error('Failed to load custom template files');
+        })
+        .then(data => {
+          setCustomTemplate(data);
+        })
+        .catch(err => {
+          console.error(err);
+        });
+    } else {
+      setCustomTemplate(null);
+    }
+  }, [templateId, templates]);
+
+  // Set default override colors based on custom template design structure
+  useEffect(() => {
+    if (customTemplate) {
+      setLeftSidebarTab('content');
+      if (customTemplate.html.includes('glow-invoice-wrapper') || customTemplate.css.includes('glow-invoice-wrapper')) {
+        setTemplateAccentColor('#10b981');
+        setTemplateTextColor('#e2e8f0');
+        setPageBgColor('#0b0f19');
+      } else {
+        setTemplateAccentColor('#4f46e5');
+        setTemplateTextColor('#1e293b');
+        setPageBgColor('#ffffff');
+      }
+    }
+  }, [customTemplate]);
 
   // Sync / load document data on mount
   useEffect(() => {
@@ -1390,6 +1457,16 @@ export default function CustomizePage() {
             >
               Page Settings
             </button>
+            {customTemplate && (
+              <button
+                onClick={() => setLeftSidebarTab('content')}
+                className={`flex-1 text-center py-3.5 text-xs font-bold transition-all border-b-2 ${
+                  leftSidebarTab === 'content' ? 'border-slate-950 text-slate-950 font-black' : 'border-transparent text-slate-400 hover:text-slate-600'
+                }`}
+              >
+                Edit Content
+              </button>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto p-5 space-y-6">
@@ -1402,7 +1479,11 @@ export default function CustomizePage() {
                   {elements.map(el => (
                     <button
                       key={el.id}
-                      onClick={() => setSelectedElementId(el.id)}
+                      onClick={() => {
+                        setSelectedElementId(el.id);
+                        setRightSidebarTab('styling');
+                        setMobileTab('properties');
+                      }}
                       className={`w-full p-3.5 rounded-2xl border text-left flex items-center justify-between cursor-pointer transition-all ${
                         selectedElementId === el.id
                           ? 'border-blue-500 bg-blue-50/40 text-blue-700 shadow-sm'
@@ -1420,6 +1501,110 @@ export default function CustomizePage() {
                       )}
                     </button>
                   ))}
+                </div>
+              </div>
+            )}
+
+            {leftSidebarTab === 'content' && (
+              <div className="space-y-4">
+                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 flex flex-col gap-2">
+                  <h4 className="text-[10px] font-black text-slate-800 uppercase tracking-wide flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-brand-blue" />
+                    Dynamic Editing Mode
+                  </h4>
+                  <p className="text-[10px] text-slate-500 leading-normal font-semibold">
+                    Edit the document values below. Your custom layout designs will dynamically update on the canvas immediately!
+                  </p>
+                </div>
+                
+                <div className="space-y-3.5">
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Company Name</label>
+                    <input
+                      type="text"
+                      value={company.name}
+                      onChange={(e) => setCompany({ ...company, name: e.target.value })}
+                      className="w-full text-xs px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Company Email</label>
+                    <input
+                      type="text"
+                      value={company.email}
+                      onChange={(e) => setCompany({ ...company, email: e.target.value })}
+                      className="w-full text-xs px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Company Address</label>
+                    <textarea
+                      rows="2"
+                      value={company.address}
+                      onChange={(e) => setCompany({ ...company, address: e.target.value })}
+                      className="w-full text-xs px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                    ></textarea>
+                  </div>
+                  
+                  <div className="border-t border-slate-100 my-4 pt-4"></div>
+                  
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Client Name</label>
+                    <input
+                      type="text"
+                      value={client.name}
+                      onChange={(e) => setClient({ ...client, name: e.target.value })}
+                      className="w-full text-xs px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Client Email</label>
+                    <input
+                      type="text"
+                      value={client.email}
+                      onChange={(e) => setClient({ ...client, email: e.target.value })}
+                      className="w-full text-xs px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Client Address</label>
+                    <textarea
+                      rows="2"
+                      value={client.address}
+                      onChange={(e) => setClient({ ...client, address: e.target.value })}
+                      className="w-full text-xs px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                    ></textarea>
+                  </div>
+
+                  <div className="border-t border-slate-100 my-4 pt-4"></div>
+
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Invoice Number</label>
+                    <input
+                      type="text"
+                      value={details.invoiceNumber || ''}
+                      onChange={(e) => setDetails({ ...details, invoiceNumber: e.target.value })}
+                      className="w-full text-xs px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Notes</label>
+                    <textarea
+                      rows="2"
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      className="w-full text-xs px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                    ></textarea>
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Terms</label>
+                    <textarea
+                      rows="2"
+                      value={terms}
+                      onChange={(e) => setTerms(e.target.value)}
+                      className="w-full text-xs px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                    ></textarea>
+                  </div>
                 </div>
               </div>
             )}
@@ -1495,6 +1680,51 @@ export default function CustomizePage() {
 
             {leftSidebarTab === 'page' && (
               <div className="space-y-5">
+                {customTemplate && (
+                  <div className="space-y-4 p-4 bg-slate-50 rounded-2xl border border-slate-200">
+                    <h4 className="text-[10px] font-black text-slate-800 uppercase tracking-wider mb-2 flex items-center gap-1">
+                      <Palette className="w-3.5 h-3.5 text-brand-blue" />
+                      Template Theme Colors
+                    </h4>
+                    
+                    <div>
+                      <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Primary/Accent Color</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={templateAccentColor}
+                          onChange={(e) => setTemplateAccentColor(e.target.value)}
+                          className="w-7 h-7 rounded-lg border cursor-pointer p-0"
+                        />
+                        <input
+                          type="text"
+                          value={templateAccentColor}
+                          onChange={(e) => setTemplateAccentColor(e.target.value)}
+                          className="flex-1 text-[10px] px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-bold uppercase"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Main Text Color</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={templateTextColor}
+                          onChange={(e) => setTemplateTextColor(e.target.value)}
+                          className="w-7 h-7 rounded-lg border cursor-pointer p-0"
+                        />
+                        <input
+                          type="text"
+                          value={templateTextColor}
+                          onChange={(e) => setTemplateTextColor(e.target.value)}
+                          className="flex-1 text-[10px] px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-bold uppercase"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 uppercase mb-2">Page Size Layout</label>
                   <div className="grid grid-cols-2 gap-2">
@@ -1705,8 +1935,100 @@ export default function CustomizePage() {
               onDrop={handleDropOnCanvas}
             >
               
-              {/* Elements rendering */}
-              {elements.map(el => {
+              {customTemplate ? (
+                <div className="w-full h-full bg-white text-left select-text relative overflow-y-auto p-8" style={{ cursor: 'text', backgroundColor: pageBgColor }}>
+                  <style dangerouslySetInnerHTML={{ __html: `
+                    ${customTemplate.css}
+                    .luxe-invoice-wrapper, .glow-invoice-wrapper {
+                       background: ${pageBgColor} !important;
+                       background-color: ${pageBgColor} !important;
+                       color: ${templateTextColor} !important;
+                    }
+                    .luxe-brand-section h1, .luxe-company-name, .glow-company-name, .glow-invoice-title {
+                       color: ${templateTextColor} !important;
+                    }
+                    .luxe-company-meta, .luxe-text-muted, .glow-card-text, .glow-item-desc, .glow-memo-text {
+                       color: ${templateTextColor}cc !important;
+                    }
+                    .luxe-logo-placeholder, .glow-logo-mark, .glow-accent-bar {
+                       background: ${templateAccentColor} !important;
+                       background-color: ${templateAccentColor} !important;
+                       box-shadow: 0 4px 10px ${templateAccentColor}2b !important;
+                    }
+                    .luxe-badge, .luxe-invoice-number, .luxe-cell-bold, .luxe-grand-total-row, .glow-status-pill, .glow-emerald-text, .glow-signature-line, .glow-grand-total {
+                       color: ${templateAccentColor} !important;
+                       border-color: ${templateAccentColor} !important;
+                    }
+                    
+                    /* Dynamic highlight outlines for selected elements */
+                    ${selectedElementId === 'element-company' ? `
+                      .luxe-brand-section, .glow-company-name, .glow-logo-mark {
+                        outline: 2.5px dashed #3b82f6 !important;
+                        outline-offset: 6px !important;
+                        box-shadow: 0 0 12px rgba(59, 130, 246, 0.45) !important;
+                      }
+                    ` : ''}
+                    ${selectedElementId === 'element-client' ? `
+                      .luxe-client-details, .glow-billing-section {
+                        outline: 2.5px dashed #3b82f6 !important;
+                        outline-offset: 6px !important;
+                        box-shadow: 0 0 12px rgba(59, 130, 246, 0.45) !important;
+                      }
+                    ` : ''}
+                    ${selectedElementId === 'element-items' || selectedElementId === 'element-items_table' ? `
+                      .luxe-items-table, .glow-items-table, table {
+                        outline: 2.5px dashed #3b82f6 !important;
+                        outline-offset: 6px !important;
+                        box-shadow: 0 0 12px rgba(59, 130, 246, 0.45) !important;
+                      }
+                    ` : ''}
+                    ${selectedElementId === 'element-notes' ? `
+                      .luxe-notes-block, .glow-memo-section {
+                        outline: 2.5px dashed #3b82f6 !important;
+                        outline-offset: 6px !important;
+                        box-shadow: 0 0 12px rgba(59, 130, 246, 0.45) !important;
+                      }
+                    ` : ''}
+                    ${selectedElementId === 'element-terms' ? `
+                      .luxe-terms-block, .glow-terms-section {
+                        outline: 2.5px dashed #3b82f6 !important;
+                        outline-offset: 6px !important;
+                        box-shadow: 0 0 12px rgba(59, 130, 246, 0.45) !important;
+                      }
+                    ` : ''}
+                    ${selectedElementId === 'element-signature' ? `
+                      .luxe-signature-section, .glow-signature-section {
+                        outline: 2.5px dashed #3b82f6 !important;
+                        outline-offset: 6px !important;
+                        box-shadow: 0 0 12px rgba(59, 130, 246, 0.45) !important;
+                      }
+                    ` : ''}
+                  ` }} />
+                  <div dangerouslySetInnerHTML={{ __html: renderTemplate(customTemplate.html, {
+                    company,
+                    client,
+                    invoice_number: details.invoiceNumber || 'INV-001',
+                    invoice_date: details.invoiceDate || new Date().toLocaleDateString(),
+                    due_date: details.dueDate || new Date().toLocaleDateString(),
+                    subtotal: Number(totals.subtotal).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }),
+                    tax: Number(totals.tax).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }),
+                    discount: Number(totals.discount).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }),
+                    grand_total: Number(totals.grandTotal).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }),
+                    notes: notes,
+                    terms: terms,
+                    signature: signature,
+                    items: items.map((item, idx) => ({
+                      index_1: idx + 1,
+                      name: item.name,
+                      description: item.description,
+                      quantity: item.quantity,
+                      price: Number(item.price).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }),
+                      amount: Number(item.quantity * item.price).toLocaleString('en-IN', { style: 'currency', currency: 'INR' })
+                    }))
+                  }) }} />
+                </div>
+              ) : (
+                elements.map(el => {
                 const isSelected = selectedElementId === el.id;
                 
                 return (
@@ -2116,7 +2438,8 @@ export default function CustomizePage() {
                     </div>
                   </CanvasElementWrapper>
                 );
-              })}
+              })
+              )}
 
             </div>
           </div>

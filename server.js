@@ -3,16 +3,26 @@ import cors from 'cors';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
 import { initDB, getPool } from './db.js';
+import Razorpay from 'razorpay';
 
 dotenv.config();
+
+const razorpayInstance = new Razorpay({
+  key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_eL1x1a9XmN3o0S',
+  key_secret: process.env.RAZORPAY_KEY_SECRET || 'dummy_secret',
+});
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'invoicex_jwt_secret_key_123!';
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use('/public', express.static('public'));
 
 // Request logging middleware
 app.use((req, res, next) => {
@@ -44,6 +54,11 @@ export function calculateDocument(doc) {
   const gstEnabled = !!details.gstEnabled;
   const docType = details.docType || 'invoice';
   
+  const shippingCharge = Number(details.shippingCharge) || 0;
+  const otherCharge = Number(details.otherCharge) || 0;
+  const cessRate = Number(details.cessRate) || 0;
+  const paidAmount = Number(details.paidAmount) || 0;
+
   let subtotal = 0;
   let totalDiscount = 0;
   let totalTax = 0;
@@ -130,21 +145,31 @@ export function calculateDocument(doc) {
   }
   
   const finalTax = finalCgst + finalSgst + finalIgst;
-  const rawGrandTotal = totalTaxable + finalTax;
+  const cessAmount = totalTaxable * (cessRate / 100);
+
+  const rawGrandTotal = totalTaxable + finalTax + cessAmount + shippingCharge + otherCharge;
   const grandTotal = Math.round(rawGrandTotal);
   const roundingAdjustment = Math.round((grandTotal - rawGrandTotal) * 100) / 100;
+  const balanceDue = grandTotal - paidAmount;
 
   return {
     items: processedItems,
     totals: {
       subtotal: Math.round(subtotal * 100) / 100,
       discountAmount: Math.round(finalDiscount * 100) / 100,
+      taxableAmount: Math.round(totalTaxable * 100) / 100,
       cgstAmount: Math.round(finalCgst * 100) / 100,
       sgstAmount: Math.round(finalSgst * 100) / 100,
       igstAmount: Math.round(finalIgst * 100) / 100,
       taxAmount: Math.round(finalTax * 100) / 100,
+      cessAmount: Math.round(cessAmount * 100) / 100,
+      shippingCharge,
+      otherCharge,
+      cessRate,
       grandTotal,
-      roundingAdjustment
+      roundingAdjustment,
+      paidAmount,
+      balanceDue
     }
   };
 }
@@ -757,7 +782,32 @@ app.get('/api/templates', async (req, res) => {
   const pool = getPool();
   try {
     const [rows] = await pool.query('SELECT * FROM templates ORDER BY is_premium ASC, created_at DESC');
-    res.json(rows);
+    
+    // For each template, try to read the latest version files if available
+    const baseDir = path.resolve();
+    const templatesWithFiles = await Promise.all(rows.map(async (temp) => {
+      try {
+        const [versions] = await pool.query(
+          'SELECT html_path, css_path, version FROM template_versions WHERE template_id = ? ORDER BY id DESC LIMIT 1',
+          [temp.id]
+        );
+        if (versions.length > 0) {
+          const htmlFile = await fs.promises.readFile(path.join(baseDir, versions[0].html_path), 'utf8');
+          const cssFile = await fs.promises.readFile(path.join(baseDir, versions[0].css_path), 'utf8');
+          return {
+            ...temp,
+            html: htmlFile,
+            css: cssFile,
+            version: versions[0].version
+          };
+        }
+      } catch (err) {
+        // Safe fallback for built-in or partial templates
+      }
+      return temp;
+    }));
+    
+    res.json(templatesWithFiles);
   } catch (err) {
     console.error('Error fetching templates catalog:', err);
     res.status(500).json({ error: 'Internal server error fetching templates.' });
@@ -899,9 +949,77 @@ app.post('/api/subscriptions/validate-coupon', authenticateToken, async (req, re
   }
 });
 
-// Mock Upgrade subscription and process transaction
-app.post('/api/subscriptions/upgrade', authenticateToken, async (req, res) => {
+// Create Razorpay order for subscription payments
+app.post('/api/subscriptions/razorpay-order', authenticateToken, async (req, res) => {
   const { planId, couponCode } = req.body;
+  if (!planId) {
+    return res.status(400).json({ error: 'planId is required.' });
+  }
+
+  const pool = getPool();
+  try {
+    const [plans] = await pool.query('SELECT * FROM subscription_plans WHERE id = ?', [planId]);
+    if (plans.length === 0) {
+      return res.status(400).json({ error: 'Target plan does not exist.' });
+    }
+
+    const plan = plans[0];
+    let finalAmount = Number(plan.price);
+
+    // Apply Coupon discount
+    if (couponCode) {
+      const [coupons] = await pool.query(
+        'SELECT * FROM coupons WHERE code = ? AND is_active = 1 AND (expiry_date IS NULL OR expiry_date >= CURDATE())',
+        [couponCode]
+      );
+      if (coupons.length > 0) {
+        const coupon = coupons[0];
+        if (coupon.discount_type === 'percent') {
+          finalAmount = finalAmount * (1 - Number(coupon.discount_value) / 100);
+        } else if (coupon.discount_type === 'flat') {
+          finalAmount = Math.max(0, finalAmount - Number(coupon.discount_value));
+        }
+      }
+    }
+
+    // Razorpay accepts amount in paise (multiply by 100)
+    const options = {
+      amount: Math.round(finalAmount * 100),
+      currency: 'INR',
+      receipt: `receipt_plan_${planId}_user_${req.user.id}_${Date.now()}`
+    };
+
+    let order;
+    let isMock = false;
+    try {
+      order = await razorpayInstance.orders.create(options);
+    } catch (sdkError) {
+      console.warn('Razorpay API error, using mock order fallback:', sdkError.message);
+      isMock = true;
+      order = {
+        id: `order_mock_${Date.now()}`,
+        amount: options.amount,
+        currency: options.currency
+      };
+    }
+
+    res.json({
+      success: true,
+      key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_eL1x1a9XmN3o0S',
+      order_id: order.id,
+      amount: order.amount,
+      currency: order.currency,
+      is_mock: isMock
+    });
+  } catch (err) {
+    console.error('Error creating Razorpay order:', err);
+    res.status(500).json({ error: 'Internal server error creating Razorpay order.' });
+  }
+});
+
+// Mock or verify Razorpay Upgrade subscription and process transaction
+app.post('/api/subscriptions/upgrade', authenticateToken, async (req, res) => {
+  const { planId, couponCode, razorpay_payment_id, razorpay_order_id, razorpay_signature } = req.body;
   if (!planId) {
     return res.status(400).json({ error: 'planId is required.' });
   }
@@ -933,13 +1051,29 @@ app.post('/api/subscriptions/upgrade', authenticateToken, async (req, res) => {
       }
     }
 
-    const txnId = `MOCK-TXN-${Date.now().toString().slice(-8)}`;
+    let gateway = 'Mock Payment';
+    let txnId = `MOCK-TXN-${Date.now().toString().slice(-8)}`;
+
+    if (razorpay_payment_id && razorpay_order_id && razorpay_signature) {
+      // Real Razorpay signature verification
+      const crypto = await import('crypto');
+      const keySecret = process.env.RAZORPAY_KEY_SECRET || 'dummy_secret';
+      const hmac = crypto.createHmac('sha256', keySecret);
+      hmac.update(razorpay_order_id + '|' + razorpay_payment_id);
+      const generated_signature = hmac.digest('hex');
+
+      if (generated_signature !== razorpay_signature && keySecret !== 'dummy_secret') {
+        return res.status(400).json({ error: 'Payment signature verification failed.' });
+      }
+      gateway = 'Razorpay';
+      txnId = razorpay_payment_id;
+    }
 
     // Create payment entry
     await pool.query(
       `INSERT INTO payments (user_id, plan_id, amount, gateway, transaction_id, status)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [req.user.id, plan.id, finalAmount, 'Mock Payment', txnId, 'successful']
+      [req.user.id, plan.id, finalAmount, gateway, txnId, 'successful']
     );
 
     // Update user subscription mapping
@@ -1024,6 +1158,18 @@ app.get('/api/notifications/active', authenticateToken, async (req, res) => {
   } catch (err) {
     console.error('Error fetching active notifications:', err);
     res.status(500).json({ error: 'Internal server error fetching announcements.' });
+  }
+});
+
+// Fetch active feature flags for authenticated users
+app.get('/api/feature-flags', authenticateToken, async (req, res) => {
+  const pool = getPool();
+  try {
+    const [rows] = await pool.query('SELECT flag_key, is_enabled FROM feature_flags');
+    res.json(rows);
+  } catch (err) {
+    console.error('Error fetching feature flags:', err);
+    res.status(500).json({ error: 'Internal server error fetching feature flags.' });
   }
 });
 
@@ -1692,6 +1838,130 @@ app.get('/api/admin/analytics', authenticateAdmin, async (req, res) => {
   } catch (err) {
     console.error('Admin metrics analytic compiler error:', err);
     res.status(500).json({ error: 'Internal server error compiling analytics.' });
+  }
+});
+
+// Get template version details
+app.get('/api/templates/:id/version/:version', async (req, res) => {
+  const { id, version } = req.params;
+  const pool = getPool();
+  try {
+    const [versions] = await pool.query(
+      'SELECT * FROM template_versions WHERE template_id = ? AND version = ?',
+      [id, version]
+    );
+    if (versions.length === 0) {
+      return res.status(404).json({ error: 'Template version not found' });
+    }
+    const versionData = versions[0];
+    
+    // Read files
+    const htmlFilePath = path.join(process.cwd(), versionData.html_path);
+    const cssFilePath = path.join(process.cwd(), versionData.css_path);
+    
+    const htmlContent = await fs.promises.readFile(htmlFilePath, 'utf8');
+    const cssContent = await fs.promises.readFile(cssFilePath, 'utf8');
+    
+    res.json({
+      template_id: id,
+      version: version,
+      html: htmlContent,
+      css: cssContent,
+      manifest: typeof versionData.manifest_json === 'string' ? JSON.parse(versionData.manifest_json) : versionData.manifest_json
+    });
+  } catch (err) {
+    console.error('Error fetching template version content:', err);
+    res.status(500).json({ error: 'Internal server error fetching template files.' });
+  }
+});
+
+// Admin template upload payload (combines metadata + files)
+app.post('/api/admin/templates/upload', authenticateAdmin, async (req, res) => {
+  const { id, name, type, tag, description, is_premium, version, html, css, metadata } = req.body;
+  
+  if (!id || !name || !type || !version || !html || !css) {
+    return res.status(400).json({ error: 'id, name, type, version, html, and css are required.' });
+  }
+
+  const pool = getPool();
+  try {
+    // 1. Create directory structure in public folder
+    const targetDir = path.join('public', 'templates', id, version);
+    await fs.promises.mkdir(targetDir, { recursive: true });
+    
+    const htmlPath = path.join(targetDir, 'template.html');
+    const cssPath = path.join(targetDir, 'styles.css');
+    
+    await fs.promises.writeFile(htmlPath, html, 'utf8');
+    await fs.promises.writeFile(cssPath, css, 'utf8');
+    
+    // 2. Insert or update the main template record
+    await pool.query(`
+      INSERT INTO templates (id, name, type, tag, description, is_premium, layout_type, preview_image)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        name = VALUES(name),
+        type = VALUES(type),
+        tag = VALUES(tag),
+        description = VALUES(description),
+        is_premium = VALUES(is_premium),
+        layout_type = VALUES(layout_type),
+        preview_image = VALUES(preview_image)
+    `, [id, name, type, tag || null, description || null, is_premium ? 1 : 0, id, req.body.preview_image || null]);
+    
+    // 3. Save template version record
+    const manifestJson = JSON.stringify(metadata || {});
+    const [versionResult] = await pool.query(`
+      INSERT INTO template_versions (template_id, version, html_path, css_path, manifest_json, changelog)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        html_path = VALUES(html_path),
+        css_path = VALUES(css_path),
+        manifest_json = VALUES(manifest_json),
+        changelog = VALUES(changelog)
+    `, [id, version, `public/templates/${id}/${version}/template.html`, `public/templates/${id}/${version}/styles.css`, manifestJson, 'Initial Release']);
+    
+    const versionId = versionResult.insertId;
+    if (versionId) {
+      // Set as current version
+      await pool.query('UPDATE templates SET current_version_id = ? WHERE id = ?', [versionId, id]);
+      
+      // Save placeholders if present in metadata
+      if (metadata && Array.isArray(metadata.placeholders)) {
+        // Clear old ones first
+        await pool.query('DELETE FROM template_placeholders WHERE version_id = ?', [versionId]);
+        for (const placeholder of metadata.placeholders) {
+          await pool.query(
+            'INSERT INTO template_placeholders (version_id, placeholder_key, data_type) VALUES (?, ?, ?)',
+            [versionId, placeholder, 'string']
+          );
+        }
+      }
+    }
+    
+    await logAudit(req.user.id, 'UPLOAD_TEMPLATE', `Uploaded template ${name} (v${version})`);
+    
+    res.json({ success: true, message: `Template ${name} (v${version}) uploaded successfully.` });
+  } catch (err) {
+    console.error('Error uploading template:', err);
+    res.status(500).json({ error: 'Internal server error saving template.' });
+  }
+});
+
+// Log template usage stats
+app.post('/api/templates/:id/log-usage', async (req, res) => {
+  const { id } = req.params;
+  const { action, userId } = req.body;
+  const pool = getPool();
+  try {
+    await pool.query(
+      'INSERT INTO template_usage (template_id, user_id, action) VALUES (?, ?, ?)',
+      [id, userId || null, action || 'preview']
+    );
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error logging template usage:', err);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 

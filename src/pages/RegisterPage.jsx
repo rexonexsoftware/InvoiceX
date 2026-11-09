@@ -36,7 +36,7 @@ export default function RegisterPage() {
     const initializeGoogleSignUp = () => {
       if (window.google?.accounts?.id) {
         window.google.accounts.id.initialize({
-          client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID || "325149301037-vpt24e93081i35b2lml9o7193m6l8bfa.apps.googleusercontent.com",
+          client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID || "530350336409-hur88m19opf9oj9ggcl2vfutmhrilpst.apps.googleusercontent.com",
           callback: window.handleGoogleSignupCallback
         });
         const btnParent = document.getElementById("google-signup-btn-container");

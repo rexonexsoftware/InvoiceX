@@ -739,6 +739,54 @@ export default function BuilderPage() {
                       className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
                     />
                   </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Shipping / Freight</label>
+                    <input
+                      type="number"
+                      value={details.shippingCharge || ''}
+                      onChange={(e) => updateDetails('shippingCharge', e.target.value)}
+                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                      placeholder="Freight / Delivery charges"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Other Charges</label>
+                    <input
+                      type="number"
+                      value={details.otherCharge || ''}
+                      onChange={(e) => updateDetails('otherCharge', e.target.value)}
+                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                      placeholder="Misc charges"
+                    />
+                  </div>
+
+                  {details.gstEnabled && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase mb-1">CESS Rate (%)</label>
+                      <input
+                        type="number"
+                        value={details.cessRate || ''}
+                        onChange={(e) => updateDetails('cessRate', e.target.value)}
+                        className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                        placeholder="CESS tax percentage"
+                      />
+                    </div>
+                  )}
+
+                  {details.docType === 'invoice' && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Paid Amount</label>
+                      <input
+                        type="number"
+                        value={details.paidAmount || ''}
+                        onChange={(e) => updateDetails('paidAmount', e.target.value)}
+                        className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                        placeholder="Amount already paid"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* Items rows grid */}
@@ -854,46 +902,86 @@ export default function BuilderPage() {
                   <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200/50 flex flex-col gap-2.5 text-xs">
                     <div className="flex justify-between text-slate-600 font-medium">
                       <span>Subtotal:</span>
-                      <span className="font-bold text-slate-900">{details.currency} {totals.subtotal.toLocaleString()}</span>
+                      <span className="font-bold text-slate-900">{details.currency} {Number(totals.subtotal || 0).toLocaleString()}</span>
                     </div>
-                    {totals.discountAmount > 0 && (
+                    {Number(totals.discountAmount || 0) > 0 && (
                       <div className="flex justify-between text-emerald-600 font-semibold">
                         <span>Total Discount:</span>
-                        <span>-{details.currency} {totals.discountAmount.toLocaleString()}</span>
+                        <span>-{details.currency} {Number(totals.discountAmount || 0).toLocaleString()}</span>
                       </div>
                     )}
+                    <div className="flex justify-between text-slate-600 font-medium border-t border-slate-100 pt-1.5">
+                      <span>Taxable Value:</span>
+                      <span className="font-bold text-slate-900">{details.currency} {Number(totals.taxableAmount || 0).toLocaleString()}</span>
+                    </div>
                     {details.gstEnabled ? (
                       <>
-                        {totals.cgstAmount > 0 && (
-                          <div className="flex justify-between text-slate-650 font-medium">
+                        {Number(totals.cgstAmount || 0) > 0 && (
+                          <div className="flex justify-between text-slate-600 font-medium">
                             <span>CGST:</span>
-                            <span className="font-bold text-slate-900">{details.currency} {totals.cgstAmount.toLocaleString()}</span>
+                            <span className="font-bold text-slate-900">{details.currency} {Number(totals.cgstAmount || 0).toLocaleString()}</span>
                           </div>
                         )}
-                        {totals.sgstAmount > 0 && (
-                          <div className="flex justify-between text-slate-655 font-medium">
+                        {Number(totals.sgstAmount || 0) > 0 && (
+                          <div className="flex justify-between text-slate-600 font-medium">
                             <span>SGST:</span>
-                            <span className="font-bold text-slate-900">{details.currency} {totals.sgstAmount.toLocaleString()}</span>
+                            <span className="font-bold text-slate-900">{details.currency} {Number(totals.sgstAmount || 0).toLocaleString()}</span>
                           </div>
                         )}
-                        {totals.igstAmount > 0 && (
-                          <div className="flex justify-between text-slate-655 font-medium">
+                        {Number(totals.igstAmount || 0) > 0 && (
+                          <div className="flex justify-between text-slate-600 font-medium">
                             <span>IGST:</span>
-                            <span className="font-bold text-slate-900">{details.currency} {totals.igstAmount.toLocaleString()}</span>
+                            <span className="font-bold text-slate-900">{details.currency} {Number(totals.igstAmount || 0).toLocaleString()}</span>
+                          </div>
+                        )}
+                        {Number(totals.cessAmount || 0) > 0 && (
+                          <div className="flex justify-between text-slate-600 font-medium">
+                            <span>CESS ({details.cessRate}%):</span>
+                            <span className="font-bold text-slate-900">{details.currency} {Number(totals.cessAmount || 0).toLocaleString()}</span>
                           </div>
                         )}
                       </>
                     ) : (
-                      <div className="flex justify-between text-slate-655 font-medium">
+                      <div className="flex justify-between text-slate-600 font-medium">
                         <span>Tax ({details.taxPercentage}%):</span>
-                        <span className="font-bold text-slate-900">{details.currency} {totals.taxAmount.toLocaleString()}</span>
+                        <span className="font-bold text-slate-900">{details.currency} {Number(totals.taxAmount || 0).toLocaleString()}</span>
+                      </div>
+                    )}
+                    {Number(totals.shippingCharge || 0) > 0 && (
+                      <div className="flex justify-between text-slate-600 font-medium">
+                        <span>Shipping / Freight:</span>
+                        <span className="font-bold text-slate-900">{details.currency} {Number(totals.shippingCharge || 0).toLocaleString()}</span>
+                      </div>
+                    )}
+                    {Number(totals.otherCharge || 0) > 0 && (
+                      <div className="flex justify-between text-slate-600 font-medium">
+                        <span>Other Charges:</span>
+                        <span className="font-bold text-slate-900">{details.currency} {Number(totals.otherCharge || 0).toLocaleString()}</span>
+                      </div>
+                    )}
+                    {Number(totals.roundingAdjustment || 0) !== 0 && (
+                      <div className="flex justify-between text-slate-500 font-medium text-[10.5px]">
+                        <span>Rounding Adjustment:</span>
+                        <span>{details.currency} {Number(totals.roundingAdjustment || 0).toLocaleString()}</span>
                       </div>
                     )}
                     <hr className="border-slate-200 my-1" />
                     <div className="flex justify-between text-sm font-extrabold text-slate-950">
                       <span>Grand Total:</span>
-                      <span className="text-brand-blue">{details.currency} {totals.grandTotal.toLocaleString()}</span>
+                      <span className="text-brand-blue">{details.currency} {Number(totals.grandTotal || 0).toLocaleString()}</span>
                     </div>
+                    {details.docType === 'invoice' && (
+                      <>
+                        <div className="flex justify-between text-slate-600 font-medium">
+                          <span>Paid Amount:</span>
+                          <span className="font-bold text-slate-900">{details.currency} {Number(totals.paidAmount || 0).toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between text-sm font-extrabold text-slate-950 border-t border-slate-100 pt-1.5">
+                          <span>Balance Due:</span>
+                          <span className="text-red-600">{details.currency} {Number(totals.balanceDue || 0).toLocaleString()}</span>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
 
