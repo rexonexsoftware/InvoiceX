@@ -1,0 +1,116 @@
+<div class="ixg">
+  <div class="ixg-top">
+    <span class="ixg-title">{{ doc_title }}</span>
+    <span class="ixg-copy">Original for Recipient</span>
+  </div>
+
+  <div class="ixg-box ixg-seller">
+    <div class="ixg-seller-main">
+      {% if company.logo %}<img class="ixg-logo" src="{{ company.logo }}" alt="logo">{% endif %}
+      <div>
+        <h2>{{ company.name }}</h2>
+        <p class="ixg-pre">{{ company.address }}</p>
+        <p>Phone: {{ company.phone }} &nbsp;|&nbsp; Email: {{ company.email }}</p>
+      </div>
+    </div>
+    <div class="ixg-seller-tax">
+      <p><b>GSTIN:</b> {{ company.gstNumber }}</p>
+      <p><b>State:</b> {{ company.state }}</p>
+      {% if company.website %}<p><b>Web:</b> {{ company.website }}</p>{% endif %}
+    </div>
+  </div>
+
+  <div class="ixg-grid">
+    <div class="ixg-box ixg-cell">
+      <p class="ixg-h">Bill To</p>
+      <p class="ixg-name">{{ client.name }}</p>
+      {% if client.companyName %}<p>{{ client.companyName }}</p>{% endif %}
+      <p class="ixg-pre">{{ client.address }}</p>
+      <p><b>GSTIN:</b> {{ client.gstNumber }}</p>
+      <p><b>State:</b> {{ client.state }}</p>
+    </div>
+    <div class="ixg-box ixg-cell">
+      <p class="ixg-h">Ship To</p>
+      <p class="ixg-name">{{ client.name }}</p>
+      <p class="ixg-pre">{{ client.shippingAddress }}</p>
+      <p><b>Phone:</b> {{ client.phone }}</p>
+    </div>
+    <div class="ixg-box ixg-cell ixg-details">
+      <p class="ixg-h">{{ doc_type }} Details</p>
+      <table>
+        <tr><td>{{ doc_type }} No.</td><td>{{ invoice_number }}</td></tr>
+        <tr><td>Date</td><td>{{ invoice_date }}</td></tr>
+        <tr><td>{{ due_label }}</td><td>{{ due_date }}</td></tr>
+        <tr><td>Place of Supply</td><td>{{ place_of_supply }}</td></tr>
+        <tr><td>Terms</td><td>{{ payment_terms }}</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <table class="ixg-items">
+    <thead>
+      <tr>
+        <th>S.No</th>
+        <th class="ixg-l">Description of Goods / Services</th>
+        <th>HSN/SAC</th>
+        <th>Qty</th>
+        <th class="ixg-r">Rate</th>
+        <th class="ixg-r">Taxable Value</th>
+        <th>GST %</th>
+        <th class="ixg-r">GST Amt</th>
+        <th class="ixg-r">Total</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td>{{ item.index_1 }}</td>
+        <td class="ixg-l"><b>{{ item.name }}</b>{% if item.description %}<br><span class="ixg-desc">{{ item.description }}</span>{% endif %}</td>
+        <td>{{ item.hsn }}</td>
+        <td>{{ item.quantity }}</td>
+        <td class="ixg-r">{{ item.price }}</td>
+        <td class="ixg-r">{{ item.taxable }}</td>
+        <td>{{ item.tax }}</td>
+        <td class="ixg-r">{{ item.tax_amount }}</td>
+        <td class="ixg-r"><b>{{ item.total }}</b></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="ixg-summary">
+    <div class="ixg-box ixg-words">
+      <p class="ixg-h">Amount Chargeable (in words)</p>
+      <p class="ixg-words-text">{{ amount_in_words }}</p>
+      <p class="ixg-h ixg-mt">Bank Details</p>
+      <p class="ixg-pre">{{ company.bankDetails }}</p>
+    </div>
+    <table class="ixg-box ixg-totals">
+      <tr><td>Total Before Discount</td><td>{{ subtotal }}</td></tr>
+      {% if has_discount %}<tr><td>Less: Discount</td><td>{{ discount }}</td></tr>{% endif %}
+      <tr><td>Taxable Value</td><td>{{ taxable_amount }}</td></tr>
+      {% if show_cgst_sgst %}<tr><td>CGST</td><td>{{ cgst }}</td></tr><tr><td>SGST / UTGST</td><td>{{ sgst }}</td></tr>{% endif %}
+      {% if show_igst %}<tr><td>IGST</td><td>{{ igst }}</td></tr>{% endif %}
+      {% if has_cess %}<tr><td>Cess</td><td>{{ cess }}</td></tr>{% endif %}
+      {% if has_shipping %}<tr><td>Freight / Shipping</td><td>{{ shipping }}</td></tr>{% endif %}
+      {% if has_other_charges %}<tr><td>Other Charges</td><td>{{ other_charges }}</td></tr>{% endif %}
+      {% if has_round_off %}<tr><td>Round Off</td><td>{{ round_off }}</td></tr>{% endif %}
+      <tr class="ixg-grand"><td>Grand Total</td><td>{{ grand_total }}</td></tr>
+      {% if has_payment %}<tr><td>Amount Received</td><td>{{ amount_paid }}</td></tr><tr class="ixg-bal"><td>Balance Due</td><td>{{ balance_due }}</td></tr>{% endif %}
+    </table>
+  </div>
+
+  <div class="ixg-foot">
+    <div class="ixg-box ixg-terms">
+      <p class="ixg-h">Terms &amp; Conditions</p>
+      <p class="ixg-pre">{{ terms }}</p>
+      {% if notes %}<p class="ixg-h ixg-mt">Notes</p><p class="ixg-pre">{{ notes }}</p>{% endif %}
+    </div>
+    <div class="ixg-box ixg-sign">
+      <p>For <b>{{ company.name }}</b></p>
+      <p class="ixg-sign-name">{{ signature }}</p>
+      <p class="ixg-sign-label">Authorised Signatory</p>
+    </div>
+  </div>
+  <p class="ixg-note">This is a computer generated {{ doc_type }}.</p>
+</div>

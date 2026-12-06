@@ -1,0 +1,56 @@
+/* Proposal Elite - premium quotation / proposal. Scoped under .ixp */
+.ixp { --ixp-accent: #0e7c66; --ixp-deep: #064e3b; --ixp-soft: #ecfdf5; --ixp-ink: #0f172a; --ixp-dim: #64748b; --ixp-line: #e2e8f0;
+  font-family: 'Inter', system-ui, sans-serif; font-size: 11.5px; line-height: 1.55; color: var(--ixp-ink); background: #fff; }
+.ixp * { box-sizing: border-box; margin: 0; padding: 0; }
+.ixp-pre { white-space: pre-line; }
+.ixp-dim { color: var(--ixp-dim); }
+.ixp-small { font-size: 10.5px; }
+.ixp-strong { font-weight: 600; }
+.ixp-l { text-align: left !important; }
+.ixp-r { text-align: right !important; }
+.ixp-mt { margin-top: 12px; }
+.ixp-label { font-size: 9.5px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--ixp-accent); margin-bottom: 5px; }
+
+.ixp-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 14px; border-bottom: 1px solid var(--ixp-line); }
+.ixp-logo { height: 36px; object-fit: contain; margin-bottom: 6px; }
+.ixp-company { font-family: 'Poppins', 'Inter', sans-serif; font-weight: 700; font-size: 15px; }
+.ixp-head-dim { color: var(--ixp-dim); font-size: 10.5px; }
+.ixp-badge { display: inline-block; background: var(--ixp-soft); color: var(--ixp-deep); border: 1px solid #a7f3d0; font-weight: 700; font-size: 10.5px;
+  padding: 6px 12px; border-radius: 999px; }
+
+.ixp-hero { margin: 26px 0 22px; padding: 26px 28px; border-radius: 16px; color: #fff;
+  background: linear-gradient(135deg, var(--ixp-deep) 0%, var(--ixp-accent) 70%, #14b8a6 100%); }
+.ixp-eyebrow { font-size: 10px; letter-spacing: .24em; text-transform: uppercase; color: #a7f3d0; font-weight: 600; }
+.ixp-hero h1 { font-family: 'Poppins', 'Inter', sans-serif; font-size: 26px; font-weight: 700; letter-spacing: -.01em; margin-top: 6px; line-height: 1.2; }
+.ixp-hero-sub { margin-top: 4px; color: #d1fae5; font-size: 13px; }
+
+.ixp-info { display: flex; gap: 14px; }
+.ixp-card { flex: 1; border: 1px solid var(--ixp-line); border-radius: 12px; padding: 14px 16px; }
+.ixp-card-accent { background: var(--ixp-soft); border-color: #a7f3d0; }
+.ixp-invest { font-family: 'Poppins', 'Inter', sans-serif; font-size: 21px; font-weight: 700; color: var(--ixp-deep); margin-bottom: 2px; }
+
+.ixp-section { font-family: 'Poppins', 'Inter', sans-serif; font-size: 14px; font-weight: 700; margin: 26px 0 10px; }
+.ixp-table { width: 100%; border-collapse: separate; border-spacing: 0; border: 1px solid var(--ixp-line); border-radius: 12px; overflow: hidden; }
+.ixp-table th { background: #f8fafc; font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: #475569; padding: 10px 12px; text-align: center;
+  border-bottom: 1px solid var(--ixp-line); }
+.ixp-table td { padding: 12px; text-align: center; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+.ixp-table tbody tr:last-child td { border-bottom: 0; }
+.ixp-item { display: flex; gap: 10px; align-items: flex-start; }
+.ixp-num { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--ixp-soft); color: var(--ixp-accent); font-weight: 700; font-size: 10.5px;
+  display: flex; align-items: center; justify-content: center; }
+
+.ixp-bottom { display: flex; gap: 28px; margin-top: 20px; }
+.ixp-terms { flex: 1; }
+.ixp-totals { width: 44%; }
+.ixp-row { display: flex; justify-content: space-between; padding: 5px 0; color: #334155; }
+.ixp-save span:last-child { color: var(--ixp-accent); font-weight: 600; }
+.ixp-grand { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; padding: 12px 16px; border-radius: 12px;
+  background: var(--ixp-deep); color: #fff; font-weight: 700; font-size: 15px; }
+.ixp-words { margin-top: 6px; text-align: right; font-size: 10px; color: var(--ixp-dim); font-style: italic; }
+
+.ixp-accept { margin-top: 28px; padding: 18px 20px; border: 1px dashed #94a3b8; border-radius: 12px; }
+.ixp-accept-title { font-family: 'Poppins', 'Inter', sans-serif; font-weight: 700; font-size: 13px; margin-bottom: 2px; }
+.ixp-sigs { display: flex; gap: 40px; margin-top: 18px; }
+.ixp-sigs > div { flex: 1; }
+.ixp-sig-name { font-family: 'Brush Script MT', 'Segoe Script', cursive; font-size: 21px; min-height: 30px; }
+.ixp-sig-line { border-top: 1px solid #334155; padding-top: 4px; font-size: 10px; color: var(--ixp-dim); }

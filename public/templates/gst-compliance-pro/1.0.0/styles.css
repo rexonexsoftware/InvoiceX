@@ -1,0 +1,53 @@
+/* GST Compliance Pro - classic boxed Indian tax invoice. Scoped under .ixg */
+.ixg { --ixg-accent: #0f766e; --ixg-line: #94a3b8; --ixg-soft: #f0fdfa; --ixg-ink: #0f172a;
+  font-family: 'Inter', system-ui, 'Segoe UI', Arial, sans-serif; font-size: 11px; line-height: 1.45; color: var(--ixg-ink); background: #fff; }
+.ixg * { box-sizing: border-box; margin: 0; padding: 0; }
+.ixg b { font-weight: 700; }
+.ixg-pre { white-space: pre-line; }
+.ixg-r { text-align: right !important; }
+.ixg-l { text-align: left !important; }
+.ixg-mt { margin-top: 8px; }
+.ixg-box { border: 1px solid var(--ixg-line); }
+.ixg-h { font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; color: var(--ixg-accent); margin-bottom: 4px; }
+
+.ixg-top { display: flex; justify-content: space-between; align-items: center; background: var(--ixg-accent); color: #fff; padding: 9px 14px; }
+.ixg-title { font-size: 17px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+.ixg-copy { font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; border: 1px solid rgba(255,255,255,.7); padding: 3px 8px; }
+
+.ixg-seller { display: flex; justify-content: space-between; gap: 16px; padding: 12px 14px; border-top: 0; }
+.ixg-seller-main { display: flex; gap: 12px; }
+.ixg-logo { width: 54px; height: 54px; object-fit: contain; }
+.ixg-seller h2 { font-size: 16px; font-weight: 800; color: var(--ixg-accent); margin-bottom: 2px; }
+.ixg-seller-tax { text-align: right; min-width: 200px; background: var(--ixg-soft); padding: 8px 10px; align-self: flex-start; }
+
+.ixg-grid { display: flex; }
+.ixg-cell { flex: 1; padding: 10px 14px; border-top: 0; }
+.ixg-cell + .ixg-cell { border-left: 0; }
+.ixg-name { font-size: 12.5px; font-weight: 700; }
+.ixg-details table { width: 100%; border-collapse: collapse; }
+.ixg-details td { padding: 1.5px 0; }
+.ixg-details td:first-child { color: #475569; }
+.ixg-details td:last-child { text-align: right; font-weight: 700; }
+
+.ixg-items { width: 100%; border-collapse: collapse; }
+.ixg-items th { background: var(--ixg-soft); color: var(--ixg-accent); font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em;
+  border: 1px solid var(--ixg-line); border-top: 0; padding: 7px 6px; text-align: center; }
+.ixg-items td { border-left: 1px solid var(--ixg-line); border-right: 1px solid var(--ixg-line); border-bottom: 1px solid #e2e8f0; padding: 8px 6px; text-align: center; vertical-align: top; }
+.ixg-items tbody tr:last-child td { border-bottom: 1px solid var(--ixg-line); }
+.ixg-desc { color: #64748b; font-size: 10px; }
+
+.ixg-summary { display: flex; }
+.ixg-words { flex: 1; padding: 10px 14px; border-top: 0; }
+.ixg-words-text { font-weight: 700; font-size: 11.5px; }
+.ixg-totals { width: 44%; border-collapse: collapse; border-top: 0; border-left: 0; }
+.ixg-totals td { padding: 5px 12px; border-bottom: 1px solid #e2e8f0; }
+.ixg-totals td:last-child { text-align: right; font-weight: 600; }
+.ixg-grand td { background: var(--ixg-accent); color: #fff; font-size: 13px; font-weight: 800 !important; border-bottom: 0; }
+.ixg-bal td { font-weight: 800 !important; color: #b91c1c; }
+
+.ixg-foot { display: flex; }
+.ixg-terms { flex: 1; padding: 10px 14px; border-top: 0; color: #334155; }
+.ixg-sign { width: 44%; padding: 10px 14px; border-top: 0; border-left: 0; text-align: right; display: flex; flex-direction: column; justify-content: space-between; min-height: 110px; }
+.ixg-sign-name { font-family: 'Brush Script MT', 'Segoe Script', cursive; font-size: 20px; margin-top: 18px; }
+.ixg-sign-label { border-top: 1px solid var(--ixg-ink); display: inline-block; align-self: flex-end; padding-top: 3px; min-width: 150px; text-align: center; font-weight: 700; font-size: 10px; }
+.ixg-note { text-align: center; font-size: 9.5px; color: #94a3b8; margin-top: 8px; }

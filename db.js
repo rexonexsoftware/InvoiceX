@@ -1,5 +1,4 @@
-import pkg from 'pg';
-const { Pool, Client } = pkg;
+import mysql from 'mysql2/promise';
 import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
 
@@ -9,82 +8,54 @@ let pool;
 
 export async function initDB() {
   const host = process.env.DB_HOST || 'localhost';
-  const port = parseInt(process.env.DB_PORT || '5432', 10);
-  const user = process.env.DB_USER || 'postgres';
-  const password = process.env.DB_PASSWORD || 'postgres';
+  const port = parseInt(process.env.DB_PORT || '3306', 10);
+  const user = process.env.DB_USER;
+  const password = process.env.DB_PASSWORD;
   const database = process.env.DB_NAME || 'invoicex_db';
 
-  console.log(`Connecting to PostgreSQL at ${host}:${port} as ${user}...`);
+  if (!user || password === undefined) {
+    throw new Error('DB_USER and DB_PASSWORD must be set in .env');
+  }
 
-  // First connect to default postgres database to ensure target database exists
+  console.log(`Connecting to MySQL at ${host}:${port} as ${user}...`);
+
+  // Ensure target database exists
   try {
-    const tempClient = new Client({
+    const tempConn = await mysql.createConnection({
       host,
       port,
       user,
       password,
-      database: 'postgres',
     });
-    await tempClient.connect();
-    const dbCheck = await tempClient.query(
-      'SELECT 1 FROM pg_database WHERE datname = $1',
-      [database]
+    await tempConn.query(
+      `CREATE DATABASE IF NOT EXISTS \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`
     );
-    if (dbCheck.rowCount === 0) {
-      await tempClient.query(`CREATE DATABASE "${database}"`);
-      console.log(`PostgreSQL database "${database}" created successfully.`);
-    } else {
-      console.log(`PostgreSQL database "${database}" verified.`);
-    }
-    await tempClient.end();
+    console.log(`MySQL database "${database}" checked/created successfully.`);
+    await tempConn.end();
   } catch (err) {
     console.error('Notice while ensuring database exists:', err.message);
   }
 
-  // Initialize PostgreSQL pool
-  pool = new Pool({
+  // Initialize MySQL connection pool
+  pool = mysql.createPool({
     host,
     port,
     user,
     password,
     database,
-    max: 15,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000,
+    waitForConnections: true,
+    connectionLimit: 15,
+    queueLimit: 0,
+    decimalNumbers: true,
   });
-
-  // Attach compatibility query wrapper to pool
-  const originalPoolQuery = pool.query.bind(pool);
-  pool.query = async function (sql, params) {
-    let paramIndex = 1;
-    let pgSql = typeof sql === 'string' ? sql.replace(/\?/g, () => `$${paramIndex++}`) : sql;
-
-    // Convert MySQL specific keywords if any
-    pgSql = pgSql.replace(/ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;/gi, ';');
-    pgSql = pgSql.replace(/ENGINE=InnoDB;/gi, ';');
-    pgSql = pgSql.replace(/TINYINT\(1\)/gi, 'BOOLEAN');
-    pgSql = pgSql.replace(/LONGTEXT/gi, 'TEXT');
-
-    const res = await originalPoolQuery(pgSql, params);
-
-    const rowsArray = res.rows || [];
-    const insertId = (res.rows && res.rows[0] && res.rows[0].id) ? res.rows[0].id : null;
-    const affectedRows = res.rowCount || 0;
-
-    rowsArray.insertId = insertId;
-    rowsArray.affectedRows = affectedRows;
-
-    const resultHeader = { insertId, affectedRows };
-    return [rowsArray, resultHeader];
-  };
 
   // Test pool connectivity
   try {
-    const client = await pool.connect();
-    console.log(`Successfully connected to PostgreSQL pool for database "${database}".`);
-    client.release();
+    const conn = await pool.getConnection();
+    console.log(`Successfully connected to MySQL pool for database "${database}".`);
+    conn.release();
   } catch (err) {
-    console.error('Error connecting to PostgreSQL pool:', err.message);
+    console.error('Error connecting to MySQL pool:', err.message);
     throw err;
   }
 
@@ -97,14 +68,15 @@ async function createTables() {
     // 1. Users Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS users (
-        id SERIAL PRIMARY KEY,
+        id INT AUTO_INCREMENT PRIMARY KEY,
         name VARCHAR(255) NOT NULL,
-        email VARCHAR(255) UNIQUE NOT NULL,
+        email VARCHAR(255) NOT NULL UNIQUE,
         password VARCHAR(255) NOT NULL,
+        password_set TINYINT(1) NOT NULL DEFAULT 1,
         role VARCHAR(50) NOT NULL DEFAULT 'user',
         status VARCHAR(50) NOT NULL DEFAULT 'active',
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Users table checked/created.');
 
@@ -118,10 +90,10 @@ async function createTables() {
       const salt = await bcrypt.genSalt(10);
       const hashedPassword = await bcrypt.hash('Password@123', salt);
       const [insertRes] = await pool.query(
-        'INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ?) RETURNING id',
+        'INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ?)',
         ['Super Admin', 'superadmin@invoicex.com', hashedPassword, 'superadmin']
       );
-      newSuperAdminId = insertRes[0]?.id || insertRes.insertId;
+      newSuperAdminId = insertRes.insertId;
       console.log('Default seed user "superadmin@invoicex.com" created successfully.');
     } else {
       newSuperAdminId = existingUsers[0].id;
@@ -130,7 +102,7 @@ async function createTables() {
     // 2. Company Profiles Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS company_profiles (
-        user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        user_id INT PRIMARY KEY,
         name VARCHAR(255),
         gstNumber VARCHAR(100),
         state VARCHAR(100),
@@ -139,29 +111,181 @@ async function createTables() {
         email VARCHAR(255),
         website VARCHAR(255),
         bankDetails TEXT,
-        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        logo MEDIUMTEXT NULL,
+        signature VARCHAR(255) NULL,
+        doc_defaults JSON NULL,
+        invoice_prefix VARCHAR(20) NOT NULL DEFAULT 'INV-',
+        quotation_prefix VARCHAR(20) NOT NULL DEFAULT 'QT-',
+        next_invoice_number INT NOT NULL DEFAULT 1,
+        next_quotation_number INT NOT NULL DEFAULT 1,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Company Profiles table checked/created.');
 
     if (newSuperAdminId) {
       // Seed default company profile
       await pool.query(
-        'INSERT INTO company_profiles (user_id, name, email) VALUES (?, ?, ?) ON CONFLICT (user_id) DO NOTHING',
+        'INSERT IGNORE INTO company_profiles (user_id, name, email) VALUES (?, ?, ?)',
         [newSuperAdminId, 'InvoiceX Co', 'superadmin@invoicex.com']
       );
     }
 
-    // 3. Documents Table
+    // 3. Subscription Plans Table
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS subscription_plans (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        key_name VARCHAR(50) NOT NULL UNIQUE,
+        price DECIMAL(10, 2) NOT NULL,
+        storage_limit_mb INT NOT NULL DEFAULT 50,
+        download_limit INT NOT NULL DEFAULT 10,
+        premium_templates BOOLEAN NOT NULL DEFAULT FALSE,
+        tier INT NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+    console.log('Subscription plans table checked/created.');
+
+    // Seed default subscription plans
+    const [existingPlans] = await pool.query('SELECT id FROM subscription_plans');
+    if (existingPlans.length === 0) {
+      await pool.query(`
+        INSERT IGNORE INTO subscription_plans (name, key_name, price, storage_limit_mb, download_limit, premium_templates) VALUES
+        ('Free Plan', 'free', 0.00, 10, 5, FALSE),
+        ('Basic Plan', 'basic', 299.00, 100, 20, FALSE),
+        ('Pro Plan', 'pro', 799.00, 1024, 100, TRUE),
+        ('Enterprise Plan', 'enterprise', 1999.00, 10240, -1, TRUE);
+      `);
+      console.log('Default subscription plans seeded.');
+    }
+
+    // 4. User Subscriptions Table
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS user_subscriptions (
+        user_id INT PRIMARY KEY,
+        plan_id INT NOT NULL,
+        status VARCHAR(50) NOT NULL DEFAULT 'active',
+        starts_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        ends_at TIMESTAMP NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (plan_id) REFERENCES subscription_plans(id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+    console.log('User subscriptions table checked/created.');
+
+    // Link existing users to Free Plan
+    const [freePlanResult] = await pool.query("SELECT id FROM subscription_plans WHERE key_name = 'free'");
+    if (freePlanResult.length > 0) {
+      const freePlanId = freePlanResult[0].id;
+      await pool.query(`
+        INSERT IGNORE INTO user_subscriptions (user_id, plan_id, status)
+        SELECT id, ?, 'active' FROM users
+        WHERE id NOT IN (SELECT user_id FROM user_subscriptions)
+      `, [freePlanId]);
+    }
+
+    // 5. Template Categories Table
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS template_categories (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        slug VARCHAR(100) NOT NULL UNIQUE,
+        name VARCHAR(100) NOT NULL,
+        description TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+    console.log('Template Categories table checked/created.');
+
+    const [existingCategories] = await pool.query('SELECT id FROM template_categories');
+    if (existingCategories.length === 0) {
+      await pool.query(`
+        INSERT IGNORE INTO template_categories (slug, name, description) VALUES
+        ('corporate', 'Corporate', 'Formal business templates for enterprises.'),
+        ('modern', 'Modern', 'Clean, high-impact gradient designs.'),
+        ('creative', 'Creative & Minimalist', 'Simple layouts focusing on product line items.');
+      `);
+      console.log('Default template categories seeded.');
+    }
+
+    // 6. Template Versions Table
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS template_versions (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        template_id VARCHAR(100) NOT NULL,
+        version VARCHAR(30) NOT NULL,
+        html_path VARCHAR(255) NOT NULL,
+        css_path VARCHAR(255) NOT NULL,
+        js_path VARCHAR(255) NULL,
+        manifest_json JSON NOT NULL,
+        changelog TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_template_version (template_id, version)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+    console.log('Template Versions table checked/created.');
+
+    // 7. Templates Table
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS templates (
+        id VARCHAR(100) PRIMARY KEY,
+        name VARCHAR(255) NOT NULL,
+        type VARCHAR(50) NOT NULL,
+        tag VARCHAR(50) NULL,
+        description TEXT NULL,
+        is_premium BOOLEAN DEFAULT FALSE,
+        min_plan_tier INT NOT NULL DEFAULT 0,
+        bg_gradient VARCHAR(255) NULL,
+        border_color VARCHAR(255) NULL,
+        preview_image LONGTEXT NULL,
+        layout_type VARCHAR(100) NULL,
+        bg_image LONGTEXT NULL,
+        header_banner LONGTEXT NULL,
+        footer_banner LONGTEXT NULL,
+        uuid VARCHAR(36) NULL,
+        category_id INT NULL,
+        current_version_id INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (category_id) REFERENCES template_categories(id) ON DELETE SET NULL,
+        FOREIGN KEY (current_version_id) REFERENCES template_versions(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+    console.log('Templates table checked/created.');
+
+    // Seed default templates
+    await pool.query(`
+      INSERT IGNORE INTO templates (id, name, type, tag, description, is_premium, bg_gradient, border_color, layout_type) VALUES
+      ('modern-blue', 'Modern Blue', 'Invoice', 'Best Seller', 'Elegant gradient layout with prominent values and blue accents.', FALSE, 'from-blue-500/20 via-cyan-500/10 to-transparent', 'border-blue-100 hover:border-blue-300', 'modern-blue'),
+      ('corporate', 'Corporate', 'Invoice', 'Professional', 'Formal double-border grids designed for corporate billing.', FALSE, 'from-slate-100 via-slate-200/50 to-transparent', 'border-slate-200 hover:border-slate-400', 'corporate'),
+      ('elegant', 'Elegant', 'Invoice', 'Executive', 'Serif fonts and golden headings tailored for consultancy trades.', FALSE, 'from-amber-500/10 via-yellow-500/5 to-transparent', 'border-amber-100 hover:border-amber-300', 'elegant'),
+      ('minimal', 'Minimal', 'Invoice', 'Creative', 'Ultra clean space layout focusing purely on item detail.', FALSE, 'from-slate-50 to-transparent', 'border-slate-200 hover:border-slate-400', 'minimal'),
+      ('gst-invoice', 'GST Invoice', 'Invoice', 'Compliance', 'Dedicated tax row breakdown layout fully GST compliant.', FALSE, 'from-emerald-500/10 via-teal-500/5 to-transparent', 'border-emerald-100 hover:border-emerald-300', 'gst-invoice'),
+      ('premium-invoice', 'Premium Invoice', 'Invoice', 'Modern', 'High contrast visual banner accents for creative design bureaus.', TRUE, 'from-purple-500/15 via-pink-500/5 to-transparent', 'border-purple-100 hover:border-purple-300', 'premium-invoice'),
+      ('cyberpunk-dark', 'Cyberpunk Tech', 'Invoice', 'Dark Mode', 'Futuristic dark theme with glowing cyan accents and pill item tags.', TRUE, 'from-slate-900 via-cyan-950/40 to-slate-950', 'border-cyan-500/30 hover:border-cyan-400', 'cyberpunk-dark'),
+      ('swiss-modern', 'Swiss Modernist', 'Invoice', 'Bauhaus', 'Bold asymmetric grid, high-contrast typography & vibrant coral accents.', FALSE, 'from-orange-500/15 via-amber-500/5 to-transparent', 'border-orange-200 hover:border-orange-400', 'swiss-modern'),
+      ('luxury-gold', 'Royal Emerald & Gold', 'Invoice', 'Luxury Studio', 'Deep emerald banner with champagne gold borders & serif typography.', TRUE, 'from-emerald-950/20 via-amber-500/10 to-transparent', 'border-emerald-300/40 hover:border-amber-400', 'luxury-gold'),
+      ('split-sidebar', 'Creative Split Sidebar', 'Invoice', 'Dual Column', 'Vertical brand sidebar with metadata badges & clean item matrix.', FALSE, 'from-indigo-500/15 via-blue-500/5 to-transparent', 'border-indigo-100 hover:border-indigo-300', 'split-sidebar'),
+      ('glassmorphism', 'Frosted Glass Studio', 'Invoice', 'Glass UI', 'Translucent frosted glass cards, soft ambient gradients & pill tags.', TRUE, 'from-pink-500/15 via-purple-500/10 to-indigo-500/5', 'border-pink-200/50 hover:border-purple-300', 'glassmorphism'),
+      ('retro-kraft', 'Vintage Blueprint', 'Invoice', 'Architectural', 'Architectural grid lines, stamp badge accents & warm parchment feel.', FALSE, 'from-amber-100/30 via-orange-100/10 to-transparent', 'border-amber-200 hover:border-amber-400', 'retro-kraft'),
+      ('prof-quote', 'Professional Quote', 'Quotation', 'Pre-sales', 'Clean pre-sales layout detailing term sheets and estimates.', FALSE, 'from-indigo-500/15 via-purple-500/5 to-transparent', 'border-indigo-100 hover:border-indigo-300', 'prof-quote'),
+      ('business-proposal', 'Business Proposal', 'Quotation', 'Enterprise', 'Thick visual headers designed to win premium business proposals.', TRUE, 'from-cyan-500/15 via-blue-500/5 to-transparent', 'border-cyan-100 hover:border-cyan-300', 'business-proposal'),
+      ('service-quote', 'Service Quote', 'Quotation', 'Hourly Rate', 'Specifically tailored for hourly service grids and agencies.', FALSE, 'from-teal-500/15 via-emerald-500/5 to-transparent', 'border-teal-100 hover:border-teal-300', 'service-quote'),
+      ('gst-quotation', 'GST Quotation', 'Quotation', 'Tax Detail', 'GST-compliant estimate layout showing tax schedules.', FALSE, 'from-emerald-550/10 to-transparent', 'border-emerald-100 hover:border-emerald-300', 'gst-quotation');
+    `);
+    console.log('Default templates seeded (existing rows left untouched).');
+
+    // 8. Documents Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS documents (
         id VARCHAR(100) PRIMARY KEY,
-        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        user_id INT NOT NULL,
         title VARCHAR(255) NOT NULL,
         type VARCHAR(50) NOT NULL,
         number VARCHAR(100) NOT NULL,
         clientName VARCHAR(255) NOT NULL,
-        amount NUMERIC(15, 2) NOT NULL,
+        amount DECIMAL(15, 2) NOT NULL,
         date DATE NOT NULL,
         due_date DATE NULL,
         validity_date DATE NULL,
@@ -170,22 +294,23 @@ async function createTables() {
         converted_from VARCHAR(100) NULL,
         gst_enabled BOOLEAN DEFAULT FALSE,
         place_of_supply VARCHAR(100) NULL,
-        cgst_amount NUMERIC(15, 2) DEFAULT 0.00,
-        sgst_amount NUMERIC(15, 2) DEFAULT 0.00,
-        igst_amount NUMERIC(15, 2) DEFAULT 0.00,
-        data TEXT NULL,
+        cgst_amount DECIMAL(15, 2) DEFAULT 0.00,
+        sgst_amount DECIMAL(15, 2) DEFAULT 0.00,
+        igst_amount DECIMAL(15, 2) DEFAULT 0.00,
+        data LONGTEXT NULL,
         templateId VARCHAR(100) NOT NULL,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Documents table checked/created.');
 
-    // Dynamic schema migration for documents table
+    // Dynamic schema migration for documents table if already existed previously
     try {
       const [columns] = await pool.query(
-        "SELECT column_name FROM information_schema.columns WHERE table_name = 'documents'"
+        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'documents'"
       );
-      const columnNames = columns.map(c => c.column_name);
+      const columnNames = columns.map(c => c.COLUMN_NAME || c.column_name);
 
       if (!columnNames.includes('due_date')) {
         await pool.query('ALTER TABLE documents ADD COLUMN due_date DATE NULL');
@@ -209,284 +334,169 @@ async function createTables() {
         await pool.query('ALTER TABLE documents ADD COLUMN place_of_supply VARCHAR(100) NULL');
       }
       if (!columnNames.includes('cgst_amount')) {
-        await pool.query('ALTER TABLE documents ADD COLUMN cgst_amount NUMERIC(15, 2) DEFAULT 0.00');
+        await pool.query('ALTER TABLE documents ADD COLUMN cgst_amount DECIMAL(15, 2) DEFAULT 0.00');
       }
       if (!columnNames.includes('sgst_amount')) {
-        await pool.query('ALTER TABLE documents ADD COLUMN sgst_amount NUMERIC(15, 2) DEFAULT 0.00');
+        await pool.query('ALTER TABLE documents ADD COLUMN sgst_amount DECIMAL(15, 2) DEFAULT 0.00');
       }
       if (!columnNames.includes('igst_amount')) {
-        await pool.query('ALTER TABLE documents ADD COLUMN igst_amount NUMERIC(15, 2) DEFAULT 0.00');
+        await pool.query('ALTER TABLE documents ADD COLUMN igst_amount DECIMAL(15, 2) DEFAULT 0.00');
       }
       if (!columnNames.includes('data')) {
-        await pool.query('ALTER TABLE documents ADD COLUMN data TEXT NULL');
+        await pool.query('ALTER TABLE documents ADD COLUMN data LONGTEXT NULL');
       }
-      console.log('Documents table schema updates completed.');
+      console.log('Documents table schema updates verified.');
     } catch (err) {
       console.error('Error running documents schema migrations:', err.message);
     }
 
-    // 4. Drafts Table
+    // 9. Drafts Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS drafts (
         id VARCHAR(100) PRIMARY KEY,
-        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        user_id INT NOT NULL,
         title VARCHAR(255) NOT NULL,
         type VARCHAR(50) NOT NULL,
         date DATE NOT NULL,
         templateId VARCHAR(100) NOT NULL,
-        data TEXT NOT NULL,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        data LONGTEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Drafts table checked/created.');
 
-    // 5. Subscription Plans Table
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS subscription_plans (
-        id SERIAL PRIMARY KEY,
-        name VARCHAR(100) NOT NULL,
-        key_name VARCHAR(50) UNIQUE NOT NULL,
-        price NUMERIC(10, 2) NOT NULL,
-        storage_limit_mb INT NOT NULL DEFAULT 50,
-        download_limit INT NOT NULL DEFAULT 10,
-        premium_templates BOOLEAN NOT NULL DEFAULT FALSE,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    console.log('Subscription plans table checked/created.');
-
-    // Seed default subscription plans
-    const [existingPlans] = await pool.query('SELECT id FROM subscription_plans');
-    if (existingPlans.length === 0) {
-      await pool.query(`
-        INSERT INTO subscription_plans (name, key_name, price, storage_limit_mb, download_limit, premium_templates) VALUES
-        ('Free Plan', 'free', 0.00, 10, 5, FALSE),
-        ('Basic Plan', 'basic', 299.00, 100, 20, FALSE),
-        ('Pro Plan', 'pro', 799.00, 1024, 100, TRUE),
-        ('Enterprise Plan', 'enterprise', 1999.00, 10240, -1, TRUE)
-        ON CONFLICT (key_name) DO NOTHING;
-      `);
-      console.log('Default subscription plans seeded.');
-    }
-
-    // 6. User Subscriptions Table
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS user_subscriptions (
-        user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-        plan_id INT NOT NULL REFERENCES subscription_plans(id),
-        status VARCHAR(50) NOT NULL DEFAULT 'active',
-        starts_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-        ends_at TIMESTAMPTZ NULL,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    console.log('User subscriptions table checked/created.');
-
-    // Link existing users to Free Plan
-    const [freePlanResult] = await pool.query("SELECT id FROM subscription_plans WHERE key_name = 'free'");
-    if (freePlanResult.length > 0) {
-      const freePlanId = freePlanResult[0].id;
-      await pool.query(`
-        INSERT INTO user_subscriptions (user_id, plan_id, status)
-        SELECT id, ?, 'active' FROM users
-        WHERE id NOT IN (SELECT user_id FROM user_subscriptions)
-        ON CONFLICT (user_id) DO NOTHING
-      `, [freePlanId]);
-    }
-
-    // 7. Login History Table
+    // 10. Login History Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS login_history (
-        id SERIAL PRIMARY KEY,
-        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
         ip_address VARCHAR(100) NULL,
         user_agent TEXT NULL,
-        logged_in_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        logged_in_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Login history table checked/created.');
 
-    // 8. Payments Table
+    // 11. Payments Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS payments (
-        id SERIAL PRIMARY KEY,
-        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        plan_id INT NOT NULL REFERENCES subscription_plans(id),
-        amount NUMERIC(10, 2) NOT NULL,
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        plan_id INT NOT NULL,
+        amount DECIMAL(10, 2) NOT NULL,
         currency VARCHAR(10) DEFAULT 'INR',
         gateway VARCHAR(50) NOT NULL,
         transaction_id VARCHAR(255) NOT NULL,
+        order_id VARCHAR(100) NULL,
         status VARCHAR(50) NOT NULL,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_payments_txn (transaction_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (plan_id) REFERENCES subscription_plans(id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Payments table checked/created.');
 
-    // 9. Template Categories Table
+    // 11b. Payment Orders Table (server-side record of each checkout order)
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS template_categories (
-        id SERIAL PRIMARY KEY,
-        slug VARCHAR(100) UNIQUE NOT NULL,
-        name VARCHAR(100) NOT NULL,
-        description TEXT,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+      CREATE TABLE IF NOT EXISTS payment_orders (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        order_id VARCHAR(100) NOT NULL UNIQUE,
+        user_id INT NOT NULL,
+        plan_id INT NOT NULL,
+        amount_paise INT NOT NULL,
+        currency VARCHAR(10) NOT NULL DEFAULT 'INR',
+        coupon_code VARCHAR(50) NULL,
+        gateway VARCHAR(20) NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'created',
+        payment_id VARCHAR(100) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        paid_at TIMESTAMP NULL,
+        INDEX idx_payment_orders_user (user_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (plan_id) REFERENCES subscription_plans(id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
-    console.log('Template Categories table checked/created.');
-
-    const [existingCategories] = await pool.query('SELECT id FROM template_categories');
-    if (existingCategories.length === 0) {
-      await pool.query(`
-        INSERT INTO template_categories (slug, name, description) VALUES
-        ('corporate', 'Corporate', 'Formal business templates for enterprises.'),
-        ('modern', 'Modern', 'Clean, high-impact gradient designs.'),
-        ('creative', 'Creative & Minimalist', 'Simple layouts focusing on product line items.')
-        ON CONFLICT (slug) DO NOTHING;
-      `);
-      console.log('Default template categories seeded.');
-    }
-
-    // 10. Template Versions Table
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS template_versions (
-        id SERIAL PRIMARY KEY,
-        template_id VARCHAR(100) NOT NULL,
-        version VARCHAR(30) NOT NULL,
-        html_path VARCHAR(255) NOT NULL,
-        css_path VARCHAR(255) NOT NULL,
-        js_path VARCHAR(255) NULL,
-        manifest_json JSONB NOT NULL,
-        changelog TEXT,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    console.log('Template Versions table checked/created.');
-
-    // 11. Templates Table
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS templates (
-        id VARCHAR(100) PRIMARY KEY,
-        name VARCHAR(255) NOT NULL,
-        type VARCHAR(50) NOT NULL,
-        tag VARCHAR(50) NULL,
-        description TEXT NULL,
-        is_premium BOOLEAN DEFAULT FALSE,
-        bg_gradient VARCHAR(255) NULL,
-        border_color VARCHAR(255) NULL,
-        preview_image TEXT NULL,
-        layout_type VARCHAR(100) NULL,
-        bg_image TEXT NULL,
-        header_banner TEXT NULL,
-        footer_banner TEXT NULL,
-        uuid VARCHAR(36) NULL,
-        category_id INT NULL REFERENCES template_categories(id) ON DELETE SET NULL,
-        current_version_id INT NULL REFERENCES template_versions(id) ON DELETE SET NULL,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    console.log('Templates table checked/created.');
-
-    // Seed default templates
-    await pool.query(`
-      INSERT INTO templates (id, name, type, tag, description, is_premium, bg_gradient, border_color, layout_type) VALUES
-      ('modern-blue', 'Modern Blue', 'Invoice', 'Best Seller', 'Elegant gradient layout with prominent values and blue accents.', FALSE, 'from-blue-500/20 via-cyan-500/10 to-transparent', 'border-blue-100 hover:border-blue-300', 'modern-blue'),
-      ('corporate', 'Corporate', 'Invoice', 'Professional', 'Formal double-border grids designed for corporate billing.', FALSE, 'from-slate-100 via-slate-200/50 to-transparent', 'border-slate-200 hover:border-slate-400', 'corporate'),
-      ('elegant', 'Elegant', 'Invoice', 'Executive', 'Serif fonts and golden headings tailored for consultancy trades.', FALSE, 'from-amber-500/10 via-yellow-500/5 to-transparent', 'border-amber-100 hover:border-amber-300', 'elegant'),
-      ('minimal', 'Minimal', 'Invoice', 'Creative', 'Ultra clean space layout focusing purely on item detail.', FALSE, 'from-slate-50 to-transparent', 'border-slate-200 hover:border-slate-400', 'minimal'),
-      ('gst-invoice', 'GST Invoice', 'Invoice', 'Compliance', 'Dedicated tax row breakdown layout fully GST compliant.', FALSE, 'from-emerald-500/10 via-teal-500/5 to-transparent', 'border-emerald-100 hover:border-emerald-300', 'gst-invoice'),
-      ('premium-invoice', 'Premium Invoice', 'Invoice', 'Modern', 'High contrast visual banner accents for creative design bureaus.', TRUE, 'from-purple-500/15 via-pink-500/5 to-transparent', 'border-purple-100 hover:border-purple-300', 'premium-invoice'),
-      ('cyberpunk-dark', 'Cyberpunk Tech', 'Invoice', 'Dark Mode', 'Futuristic dark theme with glowing cyan accents and pill item tags.', TRUE, 'from-slate-900 via-cyan-950/40 to-slate-950', 'border-cyan-500/30 hover:border-cyan-400', 'cyberpunk-dark'),
-      ('swiss-modern', 'Swiss Modernist', 'Invoice', 'Bauhaus', 'Bold asymmetric grid, high-contrast typography & vibrant coral accents.', FALSE, 'from-orange-500/15 via-amber-500/5 to-transparent', 'border-orange-200 hover:border-orange-400', 'swiss-modern'),
-      ('luxury-gold', 'Royal Emerald & Gold', 'Invoice', 'Luxury Studio', 'Deep emerald banner with champagne gold borders & serif typography.', TRUE, 'from-emerald-950/20 via-amber-500/10 to-transparent', 'border-emerald-300/40 hover:border-amber-400', 'luxury-gold'),
-      ('split-sidebar', 'Creative Split Sidebar', 'Invoice', 'Dual Column', 'Vertical brand sidebar with metadata badges & clean item matrix.', FALSE, 'from-indigo-500/15 via-blue-500/5 to-transparent', 'border-indigo-100 hover:border-indigo-300', 'split-sidebar'),
-      ('glassmorphism', 'Frosted Glass Studio', 'Invoice', 'Glass UI', 'Translucent frosted glass cards, soft ambient gradients & pill tags.', TRUE, 'from-pink-500/15 via-purple-500/10 to-indigo-500/5', 'border-pink-200/50 hover:border-purple-300', 'glassmorphism'),
-      ('retro-kraft', 'Vintage Blueprint', 'Invoice', 'Architectural', 'Architectural grid lines, stamp badge accents & warm parchment feel.', FALSE, 'from-amber-100/30 via-orange-100/10 to-transparent', 'border-amber-200 hover:border-amber-400', 'retro-kraft'),
-      ('prof-quote', 'Professional Quote', 'Quotation', 'Pre-sales', 'Clean pre-sales layout detailing term sheets and estimates.', FALSE, 'from-indigo-500/15 via-purple-500/5 to-transparent', 'border-indigo-100 hover:border-indigo-300', 'prof-quote'),
-      ('business-proposal', 'Business Proposal', 'Quotation', 'Enterprise', 'Thick visual headers designed to win premium business proposals.', TRUE, 'from-cyan-500/15 via-blue-500/5 to-transparent', 'border-cyan-100 hover:border-cyan-300', 'business-proposal'),
-      ('service-quote', 'Service Quote', 'Quotation', 'Hourly Rate', 'Specifically tailored for hourly service grids and agencies.', FALSE, 'from-teal-500/15 via-emerald-500/5 to-transparent', 'border-teal-100 hover:border-teal-300', 'service-quote'),
-      ('gst-quotation', 'GST Quotation', 'Quotation', 'Tax Detail', 'GST-compliant estimate layout showing tax schedules.', FALSE, 'from-emerald-550/10 to-transparent', 'border-emerald-100 hover:border-emerald-300', 'gst-quotation')
-      ON CONFLICT (id) DO UPDATE SET
-        name = EXCLUDED.name,
-        type = EXCLUDED.type,
-        tag = EXCLUDED.tag,
-        description = EXCLUDED.description,
-        is_premium = EXCLUDED.is_premium,
-        bg_gradient = EXCLUDED.bg_gradient,
-        border_color = EXCLUDED.border_color,
-        layout_type = EXCLUDED.layout_type;
-    `);
-    console.log('Default templates seeded/updated.');
+    console.log('Payment orders table checked/created.');
 
     // 12. Template Assets Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS template_assets (
-        id SERIAL PRIMARY KEY,
-        template_id VARCHAR(100) NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        template_id VARCHAR(100) NOT NULL,
         asset_type VARCHAR(50) NOT NULL,
         file_path VARCHAR(255) NOT NULL,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Template Assets table checked/created.');
 
     // 13. Template Placeholders Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS template_placeholders (
-        id SERIAL PRIMARY KEY,
-        version_id INT NOT NULL REFERENCES template_versions(id) ON DELETE CASCADE,
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        version_id INT NOT NULL,
         placeholder_key VARCHAR(100) NOT NULL,
         data_type VARCHAR(50) DEFAULT 'string',
-        is_required BOOLEAN DEFAULT FALSE
-      );
+        is_required BOOLEAN DEFAULT FALSE,
+        FOREIGN KEY (version_id) REFERENCES template_versions(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Template Placeholders table checked/created.');
 
     // 14. Template Usage Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS template_usage (
-        id SERIAL PRIMARY KEY,
-        template_id VARCHAR(100) NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        template_id VARCHAR(100) NOT NULL,
         user_id INT NULL,
         action VARCHAR(50) NOT NULL,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Template Usage table checked/created.');
 
     // 15. Download Logs Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS download_logs (
-        id SERIAL PRIMARY KEY,
-        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
         document_id VARCHAR(100) NOT NULL,
         format VARCHAR(50) NOT NULL,
-        downloaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        downloaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Download logs table checked/created.');
 
     // 16. Coupons Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS coupons (
-        id SERIAL PRIMARY KEY,
-        code VARCHAR(50) UNIQUE NOT NULL,
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        code VARCHAR(50) NOT NULL UNIQUE,
         discount_type VARCHAR(20) NOT NULL,
-        discount_value NUMERIC(10, 2) NOT NULL,
+        discount_value DECIMAL(10, 2) NOT NULL,
         expiry_date DATE NULL,
         is_active BOOLEAN DEFAULT TRUE,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        max_uses INT NULL,
+        used_count INT NOT NULL DEFAULT 0,
+        once_per_user BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Coupons table checked/created.');
 
     const [existingCoupons] = await pool.query('SELECT id FROM coupons');
     if (existingCoupons.length === 0) {
       await pool.query(`
-        INSERT INTO coupons (code, discount_type, discount_value, expiry_date, is_active) VALUES
+        INSERT IGNORE INTO coupons (code, discount_type, discount_value, expiry_date, is_active) VALUES
         ('PROMO20', 'percent', 20.00, '2028-12-31', TRUE),
-        ('WELCOME100', 'flat', 100.00, '2028-12-31', TRUE)
-        ON CONFLICT (code) DO NOTHING;
+        ('WELCOME100', 'flat', 100.00, '2028-12-31', TRUE);
       `);
       console.log('Default coupons seeded.');
     }
@@ -494,21 +504,21 @@ async function createTables() {
     // 17. Notifications Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS notifications (
-        id SERIAL PRIMARY KEY,
+        id INT AUTO_INCREMENT PRIMARY KEY,
         title VARCHAR(255) NOT NULL,
         message TEXT NOT NULL,
         type VARCHAR(50) DEFAULT 'info',
         is_active BOOLEAN DEFAULT TRUE,
         target_plan VARCHAR(50) DEFAULT 'all',
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Notifications table checked/created.');
 
     const [existingNotifications] = await pool.query('SELECT id FROM notifications');
     if (existingNotifications.length === 0) {
       await pool.query(`
-        INSERT INTO notifications (title, message, type, is_active, target_plan) VALUES
+        INSERT IGNORE INTO notifications (title, message, type, is_active, target_plan) VALUES
         ('Upgrade Discount', 'Upgrade to Pro today for 20% off! Use code PROMO20 at checkout.', 'banner', TRUE, 'all'),
         ('Welcome to InvoiceX', 'Thank you for choosing InvoiceX. Start by creating invoices and customizing templates.', 'info', TRUE, 'all');
       `);
@@ -518,15 +528,16 @@ async function createTables() {
     // 18. Support Tickets Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS support_tickets (
-        id SERIAL PRIMARY KEY,
-        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
         subject VARCHAR(255) NOT NULL,
         message TEXT NOT NULL,
         status VARCHAR(50) DEFAULT 'open',
         reply TEXT NULL,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Support tickets table checked/created.');
 
@@ -537,18 +548,17 @@ async function createTables() {
         flag_name VARCHAR(255) NOT NULL,
         is_enabled BOOLEAN DEFAULT TRUE,
         description VARCHAR(255) NULL
-      );
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Feature flags table checked/created.');
 
     const [existingFlags] = await pool.query('SELECT flag_key FROM feature_flags');
     if (existingFlags.length === 0) {
       await pool.query(`
-        INSERT INTO feature_flags (flag_key, flag_name, is_enabled, description) VALUES
+        INSERT IGNORE INTO feature_flags (flag_key, flag_name, is_enabled, description) VALUES
         ('quotations_module', 'Quotations Module', TRUE, 'Enable Quotations creation and conversion'),
         ('coupon_system', 'Coupon and Discount System', TRUE, 'Enable promotional coupons during checkout'),
-        ('template_customization', 'Advanced Design Customization', TRUE, 'Enable drag-and-drop template layout designer')
-        ON CONFLICT (flag_key) DO NOTHING;
+        ('template_customization', 'Advanced Design Customization', TRUE, 'Enable drag-and-drop template layout designer');
       `);
       console.log('Default feature flags seeded.');
     }
@@ -556,12 +566,13 @@ async function createTables() {
     // 20. Audit Logs Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS audit_logs (
-        id SERIAL PRIMARY KEY,
-        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
         action VARCHAR(255) NOT NULL,
         details TEXT NULL,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Audit logs table checked/created.');
 
@@ -570,18 +581,17 @@ async function createTables() {
       CREATE TABLE IF NOT EXISTS system_settings (
         settings_key VARCHAR(100) PRIMARY KEY,
         settings_value TEXT NOT NULL
-      );
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('System settings table checked/created.');
 
     const [existingSettings] = await pool.query('SELECT settings_key FROM system_settings');
     if (existingSettings.length === 0) {
       await pool.query(`
-        INSERT INTO system_settings (settings_key, settings_value) VALUES
+        INSERT IGNORE INTO system_settings (settings_key, settings_value) VALUES
         ('email_sender_name', 'InvoiceX Billing System'),
         ('email_support_address', 'support@invoicex.com'),
-        ('maintenance_mode', 'false')
-        ON CONFLICT (settings_key) DO NOTHING;
+        ('maintenance_mode', 'false');
       `);
       console.log('Default system settings seeded.');
     }
@@ -589,10 +599,10 @@ async function createTables() {
     // 22. Newsletter Subscribers Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS newsletter_subscribers (
-        id SERIAL PRIMARY KEY,
-        email VARCHAR(255) UNIQUE NOT NULL,
-        subscribed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        email VARCHAR(255) NOT NULL UNIQUE,
+        subscribed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Newsletter subscribers table checked/created.');
 
@@ -607,14 +617,73 @@ async function createTables() {
         await pool.query(`
           INSERT INTO user_subscriptions (user_id, plan_id, status)
           VALUES (?, ?, 'active')
-          ON CONFLICT (user_id) DO UPDATE SET plan_id = EXCLUDED.plan_id
+          ON DUPLICATE KEY UPDATE plan_id = VALUES(plan_id)
         `, [saId, entPlanId]);
       }
     }
 
+    // Existing databases must have the manual migration applied
+    await verifySchema();
+
+    // Tier seeds (safe to re-run: only fill rows still at the default 0)
+    await pool.query(`
+      UPDATE subscription_plans
+         SET tier = CASE key_name WHEN 'basic' THEN 1 WHEN 'pro' THEN 2 WHEN 'enterprise' THEN 3 ELSE 0 END
+       WHERE tier = 0 AND key_name <> 'free'
+    `);
+    await pool.query('UPDATE templates SET min_plan_tier = 2 WHERE is_premium = 1 AND min_plan_tier = 0');
+
+    console.log('All MySQL tables created and initial seeds completed successfully.');
   } catch (err) {
-    console.error('Error creating PostgreSQL tables:', err);
+    console.error('Error creating MySQL tables:', err);
     throw err;
+  }
+}
+
+const MIGRATION_FILES = ['migrations/2026-12-06_security_payments.sql', 'migrations/2026-12-06_account_defaults.sql'];
+
+async function verifySchema() {
+  const requiredColumns = [
+    ['subscription_plans', 'tier'],
+    ['templates', 'min_plan_tier'],
+    ['payments', 'order_id'],
+    ['coupons', 'max_uses'],
+    ['coupons', 'used_count'],
+    ['coupons', 'once_per_user'],
+    ['payment_orders', 'order_id'],
+    ['users', 'password_set'],
+    ['company_profiles', 'logo'],
+    ['company_profiles', 'signature'],
+    ['company_profiles', 'doc_defaults'],
+    ['company_profiles', 'invoice_prefix'],
+    ['company_profiles', 'quotation_prefix'],
+    ['company_profiles', 'next_invoice_number'],
+    ['company_profiles', 'next_quotation_number'],
+  ];
+  const requiredIndexes = [
+    ['template_versions', 'uq_template_version'],
+    ['payments', 'uq_payments_txn'],
+  ];
+
+  const [cols] = await pool.query(
+    'SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE()'
+  );
+  const [idx] = await pool.query(
+    'SELECT DISTINCT TABLE_NAME AS t, INDEX_NAME AS i FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE()'
+  );
+  const colSet = new Set(cols.map(r => `${r.t}.${r.c}`));
+  const idxSet = new Set(idx.map(r => `${r.t}.${r.i}`));
+
+  const missing = [
+    ...requiredColumns.filter(([t, c]) => !colSet.has(`${t}.${c}`)).map(([t, c]) => `column ${t}.${c}`),
+    ...requiredIndexes.filter(([t, i]) => !idxSet.has(`${t}.${i}`)).map(([t, i]) => `index ${t}.${i}`),
+  ];
+
+  if (missing.length > 0) {
+    throw new Error(
+      `Database schema is out of date. Missing: ${missing.join(', ')}.\n` +
+      `Apply the missing migrations (in order) from: ${MIGRATION_FILES.join(', ')}, e.g.:\n  mysql -u <user> -p invoicex_db < <file>`
+    );
   }
 }
 

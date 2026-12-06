@@ -1,0 +1,91 @@
+<div class="ixm">
+  <header class="ixm-head">
+    <div class="ixm-brand">
+      {% if company.logo %}<img class="ixm-logo" src="{{ company.logo }}" alt="logo">{% endif %}
+      <div>
+        <h2>{{ company.name }}</h2>
+        <p class="ixm-pre">{{ company.address }}</p>
+        {% if gst_enabled %}<p class="ixm-gold">GSTIN &nbsp;{{ company.gstNumber }}</p>{% endif %}
+      </div>
+    </div>
+    <div class="ixm-doc">
+      <p class="ixm-eyebrow">{{ doc_title }}</p>
+      <h1>{{ invoice_number }}</h1>
+      <div class="ixm-rule"></div>
+      <p>Issued {{ invoice_date }}</p>
+      <p>{{ due_label }} {{ due_date }}</p>
+    </div>
+  </header>
+
+  <section class="ixm-parties">
+    <div>
+      <p class="ixm-label">Prepared for</p>
+      <h3>{{ client.name }}</h3>
+      {% if client.companyName %}<p class="ixm-strong">{{ client.companyName }}</p>{% endif %}
+      <p class="ixm-pre ixm-muted">{{ client.address }}</p>
+      {% if client.gstNumber %}<p class="ixm-muted">GSTIN {{ client.gstNumber }}</p>{% endif %}
+    </div>
+    <div>
+      <p class="ixm-label">Contact</p>
+      <p class="ixm-muted">{{ client.email }}</p>
+      <p class="ixm-muted">{{ client.phone }}</p>
+      <p class="ixm-label ixm-mt">Place of supply</p>
+      <p class="ixm-muted">{{ place_of_supply }}</p>
+    </div>
+    <div class="ixm-due">
+      <p class="ixm-label">Total due</p>
+      <p class="ixm-due-amt">{{ balance_due }}</p>
+      <p class="ixm-muted">{{ payment_terms }}</p>
+    </div>
+  </section>
+
+  <table class="ixm-table">
+    <thead>
+      <tr><th>No.</th><th class="ixm-l">Service</th><th>HSN/SAC</th><th>Qty</th><th class="ixm-r">Rate</th><th>GST</th><th class="ixm-r">Amount</th></tr>
+    </thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td class="ixm-no">{{ item.index_1 }}</td>
+        <td class="ixm-l"><p class="ixm-item">{{ item.name }}</p>{% if item.description %}<p class="ixm-desc">{{ item.description }}</p>{% endif %}</td>
+        <td>{{ item.hsn }}</td>
+        <td>{{ item.quantity }}</td>
+        <td class="ixm-r">{{ item.price }}</td>
+        <td>{{ item.tax }}</td>
+        <td class="ixm-r ixm-strong">{{ item.amount }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <section class="ixm-bottom">
+    <div class="ixm-left">
+      <p class="ixm-label">Amount in words</p>
+      <p class="ixm-words">{{ amount_in_words }}</p>
+      <p class="ixm-label ixm-mt">Remit payment to</p>
+      <p class="ixm-pre ixm-muted">{{ company.bankDetails }}</p>
+    </div>
+    <div class="ixm-totals">
+      <div class="ixm-row"><span>Subtotal</span><span>{{ subtotal }}</span></div>
+      {% if has_discount %}<div class="ixm-row"><span>Discount</span><span>&minus; {{ discount }}</span></div>{% endif %}
+      {% if show_cgst_sgst %}<div class="ixm-row"><span>CGST</span><span>{{ cgst }}</span></div><div class="ixm-row"><span>SGST</span><span>{{ sgst }}</span></div>{% endif %}
+      {% if show_igst %}<div class="ixm-row"><span>IGST</span><span>{{ igst }}</span></div>{% endif %}
+      {% if has_shipping %}<div class="ixm-row"><span>Shipping</span><span>{{ shipping }}</span></div>{% endif %}
+      {% if has_round_off %}<div class="ixm-row"><span>Round off</span><span>{{ round_off }}</span></div>{% endif %}
+      <div class="ixm-grand"><span>Total</span><span>{{ grand_total }}</span></div>
+    </div>
+  </section>
+
+  <footer class="ixm-foot">
+    <div class="ixm-terms">
+      {% if terms %}<p class="ixm-label">Terms</p><p class="ixm-pre ixm-muted">{{ terms }}</p>{% endif %}
+    </div>
+    <div class="ixm-sign">
+      <p class="ixm-sign-name">{{ signature }}</p>
+      <p class="ixm-sign-label">Authorised signatory &middot; {{ company.name }}</p>
+    </div>
+  </footer>
+  <div class="ixm-band">
+    <span>{{ company.email }}</span><span>&#9670;</span><span>{{ company.phone }}</span><span>&#9670;</span><span>{{ company.website }}</span>
+  </div>
+</div>

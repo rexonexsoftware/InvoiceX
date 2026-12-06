@@ -1,0 +1,83 @@
+<div class="ixp">
+  <header class="ixp-head">
+    <div class="ixp-head-left">
+      {% if company.logo %}<img class="ixp-logo" src="{{ company.logo }}" alt="logo">{% endif %}
+      <p class="ixp-company">{{ company.name }}</p>
+      <p class="ixp-head-dim">{{ company.email }} &middot; {{ company.phone }}</p>
+    </div>
+    <div class="ixp-head-right">
+      <span class="ixp-badge">Valid until {{ valid_until }}</span>
+    </div>
+  </header>
+
+  <section class="ixp-hero">
+    <p class="ixp-eyebrow">{{ doc_title }} &middot; {{ invoice_number }}</p>
+    <h1>Proposal for {{ client.name }}</h1>
+    {% if client.companyName %}<p class="ixp-hero-sub">{{ client.companyName }}</p>{% endif %}
+  </section>
+
+  <section class="ixp-info">
+    <div class="ixp-card">
+      <p class="ixp-label">Prepared for</p>
+      <p class="ixp-strong">{{ client.name }}</p>
+      <p class="ixp-pre ixp-dim">{{ client.address }}</p>
+      <p class="ixp-dim">{{ client.email }}</p>
+      {% if client.gstNumber %}<p class="ixp-dim">GSTIN {{ client.gstNumber }}</p>{% endif %}
+    </div>
+    <div class="ixp-card">
+      <p class="ixp-label">Prepared by</p>
+      <p class="ixp-strong">{{ company.name }}</p>
+      <p class="ixp-pre ixp-dim">{{ company.address }}</p>
+      {% if gst_enabled %}<p class="ixp-dim">GSTIN {{ company.gstNumber }}</p>{% endif %}
+    </div>
+    <div class="ixp-card ixp-card-accent">
+      <p class="ixp-label">Total investment</p>
+      <p class="ixp-invest">{{ grand_total }}</p>
+      <p class="ixp-dim">Quoted on {{ invoice_date }}</p>
+      <p class="ixp-dim">Place of supply: {{ place_of_supply }}</p>
+    </div>
+  </section>
+
+  <h3 class="ixp-section">Scope &amp; pricing</h3>
+  <table class="ixp-table">
+    <thead><tr><th class="ixp-l">Deliverable</th><th>HSN/SAC</th><th>Qty</th><th class="ixp-r">Unit price</th><th>GST</th><th class="ixp-r">Amount</th></tr></thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td class="ixp-l"><div class="ixp-item"><span class="ixp-num">{{ item.index_1 }}</span><div><p class="ixp-strong">{{ item.name }}</p>{% if item.description %}<p class="ixp-dim ixp-small">{{ item.description }}</p>{% endif %}</div></div></td>
+        <td class="ixp-dim">{{ item.hsn }}</td>
+        <td>{{ item.quantity }}</td>
+        <td class="ixp-r">{{ item.price }}</td>
+        <td class="ixp-dim">{{ item.tax }}</td>
+        <td class="ixp-r ixp-strong">{{ item.amount }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <section class="ixp-bottom">
+    <div class="ixp-terms">
+      <p class="ixp-label">Terms of this proposal</p>
+      <p class="ixp-pre ixp-dim">{{ terms }}</p>
+      {% if notes %}<p class="ixp-label ixp-mt">Notes</p><p class="ixp-pre ixp-dim">{{ notes }}</p>{% endif %}
+    </div>
+    <div class="ixp-totals">
+      <div class="ixp-row"><span>Subtotal</span><span>{{ subtotal }}</span></div>
+      {% if has_discount %}<div class="ixp-row ixp-save"><span>You save</span><span>&minus; {{ discount }}</span></div>{% endif %}
+      {% if show_cgst_sgst %}<div class="ixp-row"><span>CGST</span><span>{{ cgst }}</span></div><div class="ixp-row"><span>SGST</span><span>{{ sgst }}</span></div>{% endif %}
+      {% if show_igst %}<div class="ixp-row"><span>IGST</span><span>{{ igst }}</span></div>{% endif %}
+      {% if has_round_off %}<div class="ixp-row"><span>Round off</span><span>{{ round_off }}</span></div>{% endif %}
+      <div class="ixp-grand"><span>Total investment</span><span>{{ grand_total }}</span></div>
+      <p class="ixp-words">{{ amount_in_words }}</p>
+    </div>
+  </section>
+
+  <section class="ixp-accept">
+    <p class="ixp-accept-title">Acceptance</p>
+    <p class="ixp-dim ixp-small">By signing below, you accept this quotation and its terms. This quotation is valid until {{ valid_until }}.</p>
+    <div class="ixp-sigs">
+      <div><p class="ixp-sig-name">{{ signature }}</p><p class="ixp-sig-line">For {{ company.name }}</p></div>
+      <div><p class="ixp-sig-name">&nbsp;</p><p class="ixp-sig-line">Client signature &amp; date</p></div>
+    </div>
+  </section>
+</div>

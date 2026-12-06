@@ -1,42 +1,45 @@
 import React, { createContext, useState, useContext, useEffect, useCallback } from 'react';
 
-const DocumentContext = createContext();
+// Exported so previews can render a document with overridden data (see BuiltInTemplatePreview)
+export const DocumentContext = createContext();
 
 export const useDocument = () => useContext(DocumentContext);
 
+// Empty starting values. Each customer's own details come from their saved profile
+// (Account → Business & defaults); real data must never be hard-coded here.
 const DEFAULT_COMPANY = {
   logo: '',
-  name: 'REXONEX PRIVATE LIMITED',
-  address: '1st Floor 286 ECR Road Puducherry',
-  phone: '9342646491',
-  email: 'rexonexpvtltd@gmail.com',
-  website: 'www.rexonex.com',
-  gstNumber: '34AAPCR1582C1ZE',
-  state: '34-Puducherry',
-  bankDetails: 'UTKARSH SMALL FINANCE BANK\nAccount No. : 1649020000000876\nIFSC code : UTKS0001649'
+  name: '',
+  address: '',
+  phone: '',
+  email: '',
+  website: '',
+  gstNumber: '',
+  state: '',
+  bankDetails: ''
 };
 
 const DEFAULT_CLIENT = {
-  name: 'SWAMINATHAN. G',
+  name: '',
   companyName: '',
-  address: 'No. 1, PODHIGAI STREET, VAANOLI NAGAR, PUDUCHERRY 605010.',
-  shippingAddress: 'No. 1, PODHIGAI STREET, VAANOLI NAGAR, PUDUCHERRY 605010.',
-  phone: '9080690899',
-  email: 'swaminathan.g@example.com',
-  gstNumber: '34AAPCR1582C1ZE',
-  state: '34-Puducherry'
+  address: '',
+  shippingAddress: '',
+  phone: '',
+  email: '',
+  gstNumber: '',
+  state: ''
 };
 
 const DEFAULT_DETAILS = {
   docType: 'invoice', // 'invoice' or 'quotation'
-  number: 'INV- 056',
+  number: 'INV-0001',
   date: new Date().toISOString().split('T')[0],
   dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
   validityDate: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
   currency: '₹',
   taxPercentage: 18,
   discount: 0,
-  placeOfSupply: '34-Puducherry',
+  placeOfSupply: '',
   paymentTerms: 'net-30',
   gstEnabled: true,
   status: 'Draft',
@@ -46,18 +49,47 @@ const DEFAULT_DETAILS = {
   paidAmount: 0
 };
 
-const DEFAULT_ITEMS = [
-  {
-    id: 1,
-    name: 'Digital Marketing',
-    description: '',
-    hsnCode: '998361',
-    quantity: 1,
-    price: 20000,
-    tax: 0,
-    amount: 20000
-  }
-];
+const blankItem = () => ({
+  id: Date.now(),
+  name: '',
+  description: '',
+  hsnCode: '',
+  quantity: 1,
+  price: 0,
+  tax: 0,
+  amount: 0
+});
+
+const DEFAULT_ITEMS = [{ ...blankItem(), id: 1 }];
+
+// Same as the server's DOC_DEFAULTS (server.js); used until the profile has loaded
+const FALLBACK_DOC_DEFAULTS = {
+  notes: 'Thank you for your business!',
+  terms: '',
+  taxPercentage: 18,
+  gstEnabled: true,
+  paymentTerms: 'net-30',
+  currency: '₹',
+  dueDays: 30,
+  validityDays: 15,
+};
+
+const isoDaysFromNow = (days) => new Date(Date.now() + Number(days || 0) * 86400000).toISOString().split('T')[0];
+const formatDocNumber = (prefix, n) => `${prefix || ''}${String(n || 1).padStart(4, '0')}`;
+
+// The "From" block of a new document, taken from the saved profile
+const companyFromProfile = (p) => ({
+  logo: p?.logo || '',
+  name: p?.name || '',
+  address: p?.address || '',
+  phone: p?.phone || '',
+  email: p?.email || '',
+  website: p?.website || '',
+  gstNumber: p?.gstNumber || '',
+  state: p?.state || '',
+  bankDetails: p?.bankDetails || ''
+});
+
 
 const DEFAULT_STYLING = {
   fontFamily: 'font-sans', // 'font-sans', 'font-serif', 'font-mono'
@@ -69,7 +101,7 @@ const DEFAULT_STYLING = {
   bgColor: '#FFFFFF',
   tableBorder: 'border',
   tablePadding: 'py-2.5 px-4', // row spacing padding
-  watermarkText: 'REXONEX PRIVATE LIMITED',
+  watermarkText: '',
   watermarkSize: '52', // font size in px
   watermarkOpacity: '0.08',
   watermarkX: '0', // offset px from center
@@ -92,9 +124,11 @@ export function DocumentProvider({ children }) {
   const [client, setClient] = useState(DEFAULT_CLIENT);
   const [details, setDetails] = useState(DEFAULT_DETAILS);
   const [items, setItems] = useState(DEFAULT_ITEMS);
-  const [notes, setNotes] = useState('Thanks for doing business with us!');
-  const [terms, setTerms] = useState('1. GST @ 18% is applicable.\n2. Only 3 minimum corrections are applicable. Any additional revisions beyond the agreed scope may be charged separately.\n3. Final files will be delivered upon completion and payment clearance.\n4. Quotation validity: 15 days from the date of issue.');
-  const [signature, setSignature] = useState('B.M.Vaniyar');
+  const [notes, setNotes] = useState(FALLBACK_DOC_DEFAULTS.notes);
+  const [terms, setTerms] = useState(FALLBACK_DOC_DEFAULTS.terms);
+  const [signature, setSignature] = useState('');
+  // The customer's saved company details, document defaults and numbering (GET /api/profile)
+  const [profile, setProfile] = useState(null);
   
   // Auto calculate totals state
   const [totals, setTotals] = useState({
@@ -148,50 +182,52 @@ export function DocumentProvider({ children }) {
   const [tickets, setTickets] = useState([]);
   const [notifications, setNotifications] = useState([]);
 
-  // Sync docType in details automatically when templateId changes
+  // Sync docType in details automatically when templateId changes.
+  // Uses each template's own type from the catalog (so admin-uploaded quotation templates work too);
+  // falls back to the built-in quotation ids while the catalog is still loading.
   useEffect(() => {
     if (!templateId) return;
-    const isQuotationTemplate = [
-      'prof-quote',
-      'business-proposal',
-      'service-quote',
-      'gst-quotation'
-    ].includes(templateId);
+    const catalogEntry = templates.find(t => t.id === templateId);
+    const isQuotationTemplate = catalogEntry
+      ? String(catalogEntry.type).toLowerCase() === 'quotation'
+      : ['prof-quote', 'business-proposal', 'service-quote', 'gst-quotation'].includes(templateId);
 
     setDetails(prev => {
       const targetType = isQuotationTemplate ? 'quotation' : 'invoice';
       if (prev.docType !== targetType) {
+        // Keep the numbering prefix in step with the document type (INV-… <-> QT-…)
+        const number = String(prev.number || '');
+        const swapped = targetType === 'quotation'
+          ? number.replace(/^INV/i, 'QT')
+          : number.replace(/^QT/i, 'INV');
         return {
           ...prev,
-          docType: targetType
+          docType: targetType,
+          number: swapped
         };
       }
       return prev;
     });
-  }, [templateId]);
+  }, [templateId, templates]);
 
   // Fetch user data from backend MySQL database
   const fetchUserData = useCallback(async (token) => {
     if (!token) return;
     try {
-      // 1. Fetch default company profile
+      // 1. Saved company profile and document defaults
       const profileRes = await fetch('/api/profile', {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (profileRes.ok) {
         const profileData = await profileRes.json();
-        if (profileData && (profileData.name || profileData.gstNumber || profileData.email)) {
-          setCompany({
-            logo: profileData.logo || '',
-            name: profileData.name || '',
-            address: profileData.address || '',
-            phone: profileData.phone || '',
-            email: profileData.email || '',
-            website: profileData.website || '',
-            gstNumber: profileData.gstNumber || '',
-            state: profileData.state || '',
-            bankDetails: profileData.bankDetails || ''
-          });
+        setProfile(profileData);
+        // Fill the working document with the customer's details, unless they have a document open
+        if (!localStorage.getItem('invoicex_draft')) {
+          const d = { ...FALLBACK_DOC_DEFAULTS, ...(profileData.defaults || {}) };
+          setCompany(companyFromProfile(profileData));
+          setNotes(d.notes);
+          setTerms(d.terms);
+          setSignature(profileData.signature || '');
         }
       }
 
@@ -251,25 +287,74 @@ export function DocumentProvider({ children }) {
     }
   }, []);
 
-  // Save Company Profile to MySQL
-  const saveCompanyProfile = useCallback(async () => {
+  // Save part or all of the profile (company details, logo, signature, defaults, numbering)
+  const saveProfile = useCallback(async (payload) => {
     const token = localStorage.getItem('invoicex_token');
-    if (!token) return false;
+    if (!token) return { ok: false, error: 'Please log in again.' };
     try {
       const res = await fetch('/api/profile', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(company)
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify(payload)
       });
-      return res.ok;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { ok: false, error: data.error || 'Could not save.' };
+      if (data.profile) setProfile(data.profile);
+      return { ok: true, profile: data.profile };
     } catch (err) {
-      console.error('Error saving company profile to MySQL:', err);
+      console.error('Error saving profile:', err);
+      return { ok: false, error: 'Network error. Please try again.' };
     }
-    return false;
-  }, [company]);
+  }, []);
+
+  // Saves the company block of the open document as the default company details
+  const saveCompanyProfile = useCallback(async () => {
+    const result = await saveProfile(company);
+    return result.ok;
+  }, [company, saveProfile]);
+
+  // Starts a fresh document from the customer's saved defaults: their company details,
+  // an empty client, one blank item and the next invoice/quotation number.
+  const startNewDocument = useCallback(async (docType = 'invoice') => {
+    const isQuote = String(docType).toLowerCase() === 'quotation';
+    const p = profile || {};
+    const d = { ...FALLBACK_DOC_DEFAULTS, ...(p.defaults || {}) };
+
+    let number = isQuote
+      ? formatDocNumber(p.quotationPrefix ?? 'QT-', p.nextQuotationNumber)
+      : formatDocNumber(p.invoicePrefix ?? 'INV-', p.nextInvoiceNumber);
+    const token = localStorage.getItem('invoicex_token');
+    if (token) {
+      try {
+        const res = await fetch(`/api/account/next-number?type=${isQuote ? 'quotation' : 'invoice'}`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (res.ok) number = (await res.json()).number || number;
+      } catch { /* keep the locally computed number */ }
+    }
+
+    localStorage.removeItem('invoicex_draft');
+    setCompany(companyFromProfile(p));
+    setClient(DEFAULT_CLIENT);
+    setItems([blankItem()]);
+    setDetails({
+      ...DEFAULT_DETAILS,
+      docType: isQuote ? 'quotation' : 'invoice',
+      number,
+      date: isoDaysFromNow(0),
+      dueDate: isoDaysFromNow(d.dueDays),
+      validityDate: isoDaysFromNow(d.validityDays),
+      currency: d.currency,
+      taxPercentage: d.taxPercentage,
+      gstEnabled: d.gstEnabled,
+      paymentTerms: d.paymentTerms,
+      status: 'Draft',
+    });
+    setNotes(d.notes);
+    setTerms(d.terms);
+    setSignature(p.signature || '');
+    setLayout(DEFAULT_LAYOUT);
+  }, [profile]);
 
   // Fetch templates catalog on mount
   useEffect(() => {
@@ -378,7 +463,8 @@ export function DocumentProvider({ children }) {
         body: JSON.stringify({ credential })
       });
       if (!res.ok) {
-        throw new Error('Google Sign In failed');
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Google Sign In failed');
       }
       const data = await res.json();
       setUser(data.user);
@@ -411,6 +497,13 @@ export function DocumentProvider({ children }) {
     setTickets([]);
     setNotifications([]);
     setCompany(DEFAULT_COMPANY);
+    setClient(DEFAULT_CLIENT);
+    setItems(DEFAULT_ITEMS);
+    setDetails(DEFAULT_DETAILS);
+    setNotes(FALLBACK_DOC_DEFAULTS.notes);
+    setTerms(FALLBACK_DOC_DEFAULTS.terms);
+    setSignature('');
+    setProfile(null);
     localStorage.removeItem('invoicex_user');
     localStorage.removeItem('invoicex_token');
     localStorage.removeItem('invoicex_drafts');
@@ -702,32 +795,7 @@ export function DocumentProvider({ children }) {
     }
   }, []);
 
-  const upgradeSubscription = useCallback(async (planId, couponCode) => {
-    const token = localStorage.getItem('invoicex_token');
-    if (!token) return { success: false, error: 'Authorization required.' };
-    try {
-      const res = await fetch('/api/subscriptions/upgrade', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ planId, couponCode })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        await fetchSubscriptionActive(); // Refresh status
-        return { success: true, message: data.message };
-      } else {
-        return { success: false, error: data.error || 'Failed to upgrade plan.' };
-      }
-    } catch (err) {
-      console.error('Upgrade subscription context error:', err);
-      return { success: false, error: 'Connection failed.' };
-    }
-  }, [fetchSubscriptionActive]);
-
-  const checkAndLogDownload = useCallback(async (documentId, format) => {
+  const checkAndLogDownload = useCallback(async (documentId, format, templateId) => {
     const token = localStorage.getItem('invoicex_token');
     if (!token) return { success: false, error: 'Authentication required.' };
     try {
@@ -737,7 +805,7 @@ export function DocumentProvider({ children }) {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ documentId, format })
+        body: JSON.stringify({ documentId, format, templateId })
       });
       const data = await res.json();
       if (res.ok) {
@@ -854,6 +922,10 @@ export function DocumentProvider({ children }) {
         addDraft,
         deleteDraft,
         saveCompanyProfile,
+        saveProfile,
+        profile,
+        setProfile,
+        startNewDocument,
         subscription,
         setSubscription,
         templates,
@@ -863,7 +935,6 @@ export function DocumentProvider({ children }) {
         notifications,
         setNotifications,
         fetchSubscriptionActive,
-        upgradeSubscription,
         checkAndLogDownload,
         fetchSupportTickets,
         createSupportTicket,

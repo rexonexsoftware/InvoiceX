@@ -1,0 +1,10 @@
+{
+  "name": "Monarch",
+  "type": "Invoice",
+  "tag": "Luxury",
+  "min_plan_tier": 2,
+  "description": "Navy and champagne-gold premium invoice with serif typography for consultancies and luxury brands.",
+  "id": "monarch-premium",
+  "version": "1.0.0",
+  "changelog": "Initial release"
+}

@@ -1,0 +1,10 @@
+{
+  "name": "Proposal Elite",
+  "type": "Quotation",
+  "tag": "Win more deals",
+  "min_plan_tier": 2,
+  "description": "Proposal-style quotation with validity badge, scope table, investment summary and client acceptance.",
+  "id": "proposal-elite",
+  "version": "1.0.0",
+  "changelog": "Initial release"
+}

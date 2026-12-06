@@ -1,0 +1,10 @@
+{
+  "name": "Aurora",
+  "type": "Invoice",
+  "tag": "Modern",
+  "min_plan_tier": 0,
+  "description": "Clean SaaS-style invoice with a highlighted amount-due panel, GST split and payment details.",
+  "id": "aurora-modern",
+  "version": "1.0.0",
+  "changelog": "Initial release"
+}

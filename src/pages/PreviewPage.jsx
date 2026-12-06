@@ -16,7 +16,8 @@ import {
   Copy, 
   ArrowUpRight, 
   Check,
-  ChevronDown
+  ChevronDown,
+  Crown
 } from 'lucide-react';
 
 export default function PreviewPage() {
@@ -148,7 +149,7 @@ export default function PreviewPage() {
   // 1. Download PDF using html2canvas & jsPDF!
   const performDownload = async (format, downloadCallback) => {
     const docId = details.number ? `doc-${details.number.replace(/\s+/g, '')}` : `doc-${Date.now()}`;
-    const check = await checkAndLogDownload(docId, format);
+    const check = await checkAndLogDownload(docId, format, templateId);
     if (check.success) {
       await downloadCallback();
     } else {

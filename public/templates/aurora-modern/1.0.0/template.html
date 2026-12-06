@@ -1,0 +1,106 @@
+<div class="ixa">
+  <header class="ixa-head">
+    <div class="ixa-brand">
+      {% if company.logo %}<img class="ixa-logo" src="{{ company.logo }}" alt="logo">{% endif %}
+      <div>
+        <h2 class="ixa-company">{{ company.name }}</h2>
+        <p class="ixa-muted ixa-pre">{{ company.address }}</p>
+        <p class="ixa-muted">{{ company.email }} &middot; {{ company.phone }}</p>
+        {% if gst_enabled %}<p class="ixa-gstin">GSTIN {{ company.gstNumber }}</p>{% endif %}
+      </div>
+    </div>
+    <div class="ixa-title">
+      <h1>{{ doc_title }}</h1>
+      <p class="ixa-number">#{{ invoice_number }}</p>
+    </div>
+  </header>
+
+  <div class="ixa-bar"></div>
+
+  <section class="ixa-meta">
+    <div><span>Issue date</span><strong>{{ invoice_date }}</strong></div>
+    <div><span>{{ due_label }}</span><strong>{{ due_date }}</strong></div>
+    <div><span>Place of supply</span><strong>{{ place_of_supply }}</strong></div>
+    <div class="ixa-meta-total"><span>Amount due</span><strong>{{ balance_due }}</strong></div>
+  </section>
+
+  <section class="ixa-parties">
+    <div>
+      <span class="ixa-label">Billed to</span>
+      <h3>{{ client.name }}</h3>
+      {% if client.companyName %}<p class="ixa-strong">{{ client.companyName }}</p>{% endif %}
+      <p class="ixa-muted ixa-pre">{{ client.address }}</p>
+      <p class="ixa-muted">{{ client.email }}</p>
+      {% if client.gstNumber %}<p class="ixa-gstin">GSTIN {{ client.gstNumber }}</p>{% endif %}
+    </div>
+    <div>
+      <span class="ixa-label">Ship to</span>
+      <h3>{{ client.name }}</h3>
+      <p class="ixa-muted ixa-pre">{{ client.shippingAddress }}</p>
+      <p class="ixa-muted">{{ client.phone }}</p>
+    </div>
+  </section>
+
+  <table class="ixa-table">
+    <thead>
+      <tr>
+        <th class="ixa-c-num">#</th>
+        <th>Item &amp; description</th>
+        <th class="ixa-c-hsn">HSN/SAC</th>
+        <th class="ixa-r">Qty</th>
+        <th class="ixa-r">Rate</th>
+        <th class="ixa-r">GST</th>
+        <th class="ixa-r">Amount</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td class="ixa-c-num">{{ item.index_1 }}</td>
+        <td>
+          <p class="ixa-item">{{ item.name }}</p>
+          {% if item.description %}<p class="ixa-item-desc">{{ item.description }}</p>{% endif %}
+        </td>
+        <td class="ixa-c-hsn">{{ item.hsn }}</td>
+        <td class="ixa-r">{{ item.quantity }}</td>
+        <td class="ixa-r">{{ item.price }}</td>
+        <td class="ixa-r">{{ item.tax }}</td>
+        <td class="ixa-r ixa-strong">{{ item.amount }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <section class="ixa-bottom">
+    <div class="ixa-words">
+      <span class="ixa-label">Amount in words</span>
+      <p>{{ amount_in_words }}</p>
+      {% if notes %}<span class="ixa-label ixa-gap">Notes</span><p class="ixa-muted ixa-pre">{{ notes }}</p>{% endif %}
+    </div>
+    <div class="ixa-totals">
+      <div class="ixa-row"><span>Subtotal</span><span>{{ subtotal }}</span></div>
+      {% if has_discount %}<div class="ixa-row ixa-neg"><span>Discount</span><span>&minus; {{ discount }}</span></div>{% endif %}
+      {% if show_cgst_sgst %}<div class="ixa-row"><span>CGST</span><span>{{ cgst }}</span></div><div class="ixa-row"><span>SGST</span><span>{{ sgst }}</span></div>{% endif %}
+      {% if show_igst %}<div class="ixa-row"><span>IGST</span><span>{{ igst }}</span></div>{% endif %}
+      {% if has_shipping %}<div class="ixa-row"><span>Shipping</span><span>{{ shipping }}</span></div>{% endif %}
+      {% if has_round_off %}<div class="ixa-row"><span>Round off</span><span>{{ round_off }}</span></div>{% endif %}
+      <div class="ixa-grand"><span>Total</span><span>{{ grand_total }}</span></div>
+      {% if has_payment %}<div class="ixa-row"><span>Paid</span><span>{{ amount_paid }}</span></div><div class="ixa-row ixa-strong"><span>Balance due</span><span>{{ balance_due }}</span></div>{% endif %}
+    </div>
+  </section>
+
+  <footer class="ixa-foot">
+    <div>
+      <span class="ixa-label">Payment details</span>
+      <p class="ixa-muted ixa-pre">{{ company.bankDetails }}</p>
+    </div>
+    <div>
+      {% if terms %}<span class="ixa-label">Terms</span><p class="ixa-muted ixa-pre">{{ terms }}</p>{% endif %}
+    </div>
+    <div class="ixa-sign">
+      <p class="ixa-sign-name">{{ signature }}</p>
+      <p class="ixa-sign-line">Authorised signatory</p>
+    </div>
+  </footer>
+  <p class="ixa-thanks">Thank you for your business &mdash; {{ company.website }}</p>
+</div>

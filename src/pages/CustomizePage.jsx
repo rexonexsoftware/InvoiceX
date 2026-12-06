@@ -3,9 +3,12 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useDocument } from '../context/DocumentContext';
 import { downloadAsPDF, downloadAsImage, downloadAsDocx } from '../utils/exportUtils';
 import CanvasElementWrapper from '../components/CanvasElementWrapper';
+import DocTypeLock from '../components/DocTypeLock';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { renderTemplate } from '../utils/templateParser';
+import { buildTemplateData } from '../utils/templateData';
+import { canUseTemplate, requiredPlanLabel, sanitizeTemplateHtml, sanitizeTemplateCss } from '../utils/planAccess';
 import {
   ArrowLeft,
   RotateCcw,
@@ -83,7 +86,8 @@ export default function CustomizePage() {
     saveDraft,
     loadDraft,
     subscription,
-    templates
+    templates,
+    checkAndLogDownload
   } = useDocument();
 
   useEffect(() => {
@@ -118,15 +122,13 @@ export default function CustomizePage() {
   useEffect(() => {
     if (templates && templates.length > 0 && templateId) {
       const activeTemplate = templates.find(t => t.id === templateId);
-      if (activeTemplate && activeTemplate.is_premium === 1) {
-        const hasPremiumAccess = subscription?.plan?.premium_templates === 1;
-        if (!hasPremiumAccess) {
-          alert('This is a Premium template. Please upgrade your subscription to access it.');
-          navigate('/templates');
-        }
+      // Wait for the subscription to load before deciding
+      if (activeTemplate && subscription && !canUseTemplate(activeTemplate, subscription, user)) {
+        alert(`This template needs the ${requiredPlanLabel(activeTemplate)} plan or higher. Please upgrade your subscription to use it.`);
+        navigate('/templates');
       }
     }
-  }, [templates, templateId, subscription, navigate]);
+  }, [templates, templateId, subscription, user, navigate]);
 
   // A4 dimensions at 1x scale: 800px width x 1130px height
   const [pageSize, setPageSize] = useState('A4'); // 'A4', 'Letter'
@@ -589,7 +591,7 @@ export default function CustomizePage() {
       'prof-quote', 'business-proposal', 'service-quote', 'gst-quotation'
     ];
     if (templateId && !builtInTemplates.includes(templateId)) {
-      fetch(`/api/templates/${templateId}/version/1.0.0`)
+      fetch(`/api/templates/${templateId}/version/latest`)
         .then(res => {
           if (res.ok) return res.json();
           throw new Error('Failed to load custom template files');
@@ -1228,10 +1230,18 @@ export default function CustomizePage() {
   };
 
   // Handle Export Options
-  const handleExport = (format) => {
+  const handleExport = async (format) => {
     setExportDropdownOpen(false);
     const canvasElement = document.getElementById('invoice-canvas-area');
     if (!canvasElement) return;
+
+    // Plan + monthly download limit check (enforced by the server)
+    const docId = documentId || (details.number ? `doc-${details.number.replace(/\s+/g, '')}` : `doc-${Date.now()}`);
+    const check = await checkAndLogDownload(docId, format, templateId);
+    if (!check.success) {
+      alert(check.error || 'You have reached the download limit for your plan. Please upgrade your subscription.');
+      return;
+    }
 
     // Reset selection outline temporarily for high-fidelity screenshots
     const previousSelected = selectedElementId;
@@ -1925,7 +1935,7 @@ export default function CustomizePage() {
             <div
               id="invoice-canvas-area"
               ref={canvasRef}
-              className="w-full h-full relative overflow-hidden select-none border border-slate-300"
+              className="doc-light w-full h-full relative overflow-hidden select-none border border-slate-300"
               style={{
                 backgroundColor: pageBgColor,
                 boxSizing: 'border-box'
@@ -1938,7 +1948,7 @@ export default function CustomizePage() {
               {customTemplate ? (
                 <div className="w-full h-full bg-white text-left select-text relative overflow-y-auto p-8" style={{ cursor: 'text', backgroundColor: pageBgColor }}>
                   <style dangerouslySetInnerHTML={{ __html: `
-                    ${customTemplate.css}
+                    ${sanitizeTemplateCss(customTemplate.css)}
                     .luxe-invoice-wrapper, .glow-invoice-wrapper {
                        background: ${pageBgColor} !important;
                        background-color: ${pageBgColor} !important;
@@ -2004,28 +2014,10 @@ export default function CustomizePage() {
                       }
                     ` : ''}
                   ` }} />
-                  <div dangerouslySetInnerHTML={{ __html: renderTemplate(customTemplate.html, {
-                    company,
-                    client,
-                    invoice_number: details.invoiceNumber || 'INV-001',
-                    invoice_date: details.invoiceDate || new Date().toLocaleDateString(),
-                    due_date: details.dueDate || new Date().toLocaleDateString(),
-                    subtotal: Number(totals.subtotal).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }),
-                    tax: Number(totals.tax).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }),
-                    discount: Number(totals.discount).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }),
-                    grand_total: Number(totals.grandTotal).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }),
-                    notes: notes,
-                    terms: terms,
-                    signature: signature,
-                    items: items.map((item, idx) => ({
-                      index_1: idx + 1,
-                      name: item.name,
-                      description: item.description,
-                      quantity: item.quantity,
-                      price: Number(item.price).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }),
-                      amount: Number(item.quantity * item.price).toLocaleString('en-IN', { style: 'currency', currency: 'INR' })
-                    }))
-                  }) }} />
+                  <div dangerouslySetInnerHTML={{ __html: sanitizeTemplateHtml(renderTemplate(
+                    customTemplate.html,
+                    buildTemplateData({ company, client, details, items, totals, notes, terms, signature })
+                  )) }} />
                 </div>
               ) : (
                 elements.map(el => {
@@ -2713,14 +2705,7 @@ export default function CustomizePage() {
                         <div className="grid grid-cols-2 gap-3">
                           <div>
                             <label className="block text-[9px] text-slate-550 uppercase mb-1">Doc Type</label>
-                            <select
-                              value={details.docType || 'invoice'}
-                              onChange={(e) => setDetails(prev => ({ ...prev, docType: e.target.value }))}
-                              className="w-full text-xs px-2 py-1.5 border border-slate-200 rounded-lg focus:outline-none"
-                            >
-                              <option value="invoice">Invoice</option>
-                              <option value="quotation">Quotation</option>
-                            </select>
+                            <DocTypeLock docType={details.docType} compact />
                           </div>
                           <div>
                             <label className="block text-[9px] text-slate-550 uppercase mb-1">Doc Number</label>

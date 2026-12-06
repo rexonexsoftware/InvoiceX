@@ -1,24 +1,18 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { useDocument } from '../context/DocumentContext';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  FileText, 
-  Layout, 
-  History, 
-  FolderSync, 
-  FolderDown, 
-  UserCheck, 
-  ArrowUpRight, 
-  Trash2, 
-  Sparkles, 
-  Plus, 
-  Settings, 
-  FileCheck,
-  Building,
-  DollarSign,
+import {
+  FileText,
+  Layout,
+  FolderSync,
+  FolderDown,
+  ArrowUpRight,
+  Trash2,
+  Sparkles,
+  Plus,
+  Settings,
   TrendingUp,
-  User,
   PlusCircle
 } from 'lucide-react';
 import Navbar from '../components/Navbar';
@@ -33,9 +27,18 @@ export default function DashboardPage() {
     deleteDraft, 
     setTemplateId,
     company,
-    updateCompany,
-    saveCompanyProfile
   } = useDocument();
+
+  // Plan & usage summary for the side card (same data as the Account page)
+  const [account, setAccount] = useState(null);
+  React.useEffect(() => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return;
+    fetch('/api/account', { headers: { 'Authorization': `Bearer ${token}` } })
+      .then(r => (r.ok ? r.json() : null))
+      .then(setAccount)
+      .catch(() => {});
+  }, []);
 
   React.useEffect(() => {
     if (!user) {
@@ -43,8 +46,7 @@ export default function DashboardPage() {
     }
   }, [user, navigate]);
 
-  const [activeTab, setActiveTab] = useState('all'); // 'all', 'drafts', 'documents', 'profile'
-  const [profileSuccess, setProfileSuccess] = useState(false);
+  const [activeTab, setActiveTab] = useState('all'); // 'all', 'drafts', 'documents'
 
   // Statistics calculations
   const totalInvoices = documents.filter(d => d.type === 'invoice').length;
@@ -68,7 +70,7 @@ export default function DashboardPage() {
   };
 
   const handleProfileSettings = () => {
-    setActiveTab('profile');
+    navigate('/account?tab=business');
   };
 
   const handleOpenDraft = (draft) => {
@@ -77,14 +79,10 @@ export default function DashboardPage() {
     navigate(`/builder/${draft.templateId}`);
   };
 
-  const handleSaveProfile = async (e) => {
-    e.preventDefault();
-    const success = await saveCompanyProfile();
-    if (success) {
-      setProfileSuccess(true);
-      setTimeout(() => setProfileSuccess(false), 2500);
-    }
-  };
+  // Badge colour for the document type (invoice / quotation)
+  const getStatusBadgeColor = (type) => (type === 'quotation'
+    ? 'bg-violet-50 text-violet-700 border border-violet-100'
+    : 'bg-blue-50 text-blue-700 border border-blue-100');
 
   const getStatusColor = (status, type) => {
     const s = (status || '').toLowerCase();
@@ -159,7 +157,7 @@ export default function DashboardPage() {
         company: company,
         client: { name: doc.clientName, address: '' },
         details: { number: doc.number, date: doc.date, docType: doc.type, currency: '₹', gstEnabled: true },
-        items: [{ name: 'Digital Marketing', quantity: 1, price: doc.amount }],
+        items: [{ name: doc.title || 'Item', quantity: 1, price: doc.amount }],
         totals: { grandTotal: doc.amount, subtotal: doc.amount }
       }));
     }
@@ -268,7 +266,7 @@ export default function DashboardPage() {
             </div>
             <div>
               <h4 className="font-extrabold text-slate-900 text-sm group-hover:text-brand-mint transition-colors">View Templates</h4>
-              <p className="text-[10px] text-slate-450 mt-1 leading-normal font-semibold">Browse the 10 visual A4 document catalog.</p>
+              <p className="text-[10px] text-slate-450 mt-1 leading-normal font-semibold">Browse the A4 invoice and quotation designs.</p>
             </div>
           </button>
 
@@ -280,8 +278,8 @@ export default function DashboardPage() {
               <Settings className="w-5 h-5" />
             </div>
             <div>
-              <h4 className="font-extrabold text-slate-900 text-sm group-hover:text-slate-700 transition-colors">Profile Settings</h4>
-              <p className="text-[10px] text-slate-450 mt-1 leading-normal font-semibold">Set up default company logo & details.</p>
+              <h4 className="font-extrabold text-slate-900 text-sm group-hover:text-slate-700 transition-colors">Business Defaults</h4>
+              <p className="text-[10px] text-slate-450 mt-1 leading-normal font-semibold">Company details, logo, notes, terms & numbering.</p>
             </div>
           </button>
         </div>
@@ -324,23 +322,52 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          {/* Quick info pane */}
-          <div className="lg:col-span-4 bg-slate-900 text-white rounded-3xl p-6 shadow-sm relative overflow-hidden h-72 flex flex-col justify-between">
+          {/* Plan & usage */}
+          <div className="lg:col-span-4 bg-slate-900 text-white rounded-3xl p-6 shadow-sm relative overflow-hidden min-h-72 flex flex-col justify-between">
             <div className="absolute top-[-10%] right-[-10%] w-40 h-40 bg-brand-cyan/20 rounded-full blur-2xl pointer-events-none"></div>
-            <div>
-              <div className="w-9 h-9 rounded-xl bg-white/5 flex items-center justify-center mb-4 border border-white/10">
-                <Sparkles className="w-5 h-5 text-brand-cyan" />
+            <div className="relative">
+              <div className="flex items-center justify-between mb-4">
+                <div className="w-9 h-9 rounded-xl bg-white/5 flex items-center justify-center border border-white/10">
+                  <Sparkles className="w-5 h-5 text-brand-cyan" />
+                </div>
+                {account?.plan?.days_left != null && (
+                  <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-white/10 text-slate-200">
+                    {account.plan.days_left} day{account.plan.days_left === 1 ? '' : 's'} left
+                  </span>
+                )}
               </div>
-              <h3 className="text-base font-extrabold text-white">Unlock Professional features</h3>
-              <p className="text-[11px] text-slate-300 mt-2 leading-relaxed font-semibold">
-                Setup your company profile defaults and bank settle sheets to automatically populate custom templates upon initialization.
-              </p>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Your plan</p>
+              <h3 className="text-lg font-extrabold text-white mt-0.5">{account?.plan?.name || '…'}</h3>
+              {account && (
+                <div className="mt-4 space-y-3">
+                  <div>
+                    <div className="flex justify-between text-[11px] font-semibold text-slate-300 mb-1.5">
+                      <span>Downloads (last 30 days)</span>
+                      <span className="text-white font-bold">
+                        {account.plan.download_limit === -1
+                          ? `${account.usage.downloads_30d} · Unlimited`
+                          : `${account.usage.downloads_30d} / ${account.plan.download_limit}`}
+                      </span>
+                    </div>
+                    {account.plan.download_limit !== -1 && (
+                      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                        <div className="h-full rounded-full bg-brand-cyan"
+                          style={{ width: `${Math.min(100, (account.usage.downloads_30d / Math.max(1, account.plan.download_limit)) * 100)}%` }} />
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex justify-between text-[11px] font-semibold text-slate-300">
+                    <span>Templates included</span>
+                    <span className="text-white font-bold">{account.templates.included} of {account.templates.total}</span>
+                  </div>
+                </div>
+              )}
             </div>
             <button
-              onClick={handleProfileSettings}
-              className="w-full py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-950 text-xs font-bold transition-all shadow cursor-pointer text-center"
+              onClick={() => navigate('/account')}
+              className="relative w-full mt-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-950 text-xs font-bold transition-all shadow cursor-pointer text-center"
             >
-              Configure Profile Defaults
+              Manage plan & account
             </button>
           </div>
         </div>
@@ -365,12 +392,7 @@ export default function DashboardPage() {
           >
             Generated Documents ({documents.length})
           </button>
-          <button 
-            onClick={() => setActiveTab('profile')} 
-            className={`cursor-pointer pb-2 border-b-2 transition-colors ${activeTab === 'profile' ? 'border-slate-950 text-slate-950 font-bold' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
-          >
-            Company Profile
-          </button>
+
         </div>
 
         {/* Tab Contents Panel */}
@@ -593,121 +615,6 @@ export default function DashboardPage() {
             )}
 
             {/* 4. Company Profile Management */}
-            {activeTab === 'profile' && (
-              <motion.div
-                key="profile"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-sm space-y-6"
-              >
-                <div className="pb-3 border-b border-slate-100 flex justify-between items-center text-left">
-                  <div>
-                    <h3 className="text-xs font-black text-slate-950 uppercase tracking-widest">Default Company Information</h3>
-                    <p className="text-[11px] text-slate-400 mt-0.5 font-semibold">These settings automatically fill in the header block when generating documents.</p>
-                  </div>
-                  <Building className="w-5 h-5 text-slate-400 animate-pulse" />
-                </div>
-
-                {profileSuccess && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-xl text-[11px] font-bold text-emerald-600 text-left">
-                    Profile successfully updated!
-                  </div>
-                )}
-
-                <form onSubmit={handleSaveProfile} className="space-y-4 text-left">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Company Name</label>
-                      <input
-                        type="text"
-                        value={company.name}
-                        onChange={(e) => updateCompany('name', e.target.value)}
-                        className="w-full text-xs px-3.5 py-3 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 focus:bg-white transition-colors font-semibold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">GSTIN Number</label>
-                      <input
-                        type="text"
-                        value={company.gstNumber}
-                        onChange={(e) => updateCompany('gstNumber', e.target.value)}
-                        className="w-full text-xs px-3.5 py-3 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 focus:bg-white transition-colors uppercase font-semibold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Company State</label>
-                      <input
-                        type="text"
-                        value={company.state}
-                        onChange={(e) => updateCompany('state', e.target.value)}
-                        className="w-full text-xs px-3.5 py-3 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 focus:bg-white transition-colors font-semibold"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Address</label>
-                    <textarea
-                      rows="2"
-                      value={company.address}
-                      onChange={(e) => updateCompany('address', e.target.value)}
-                      className="w-full text-xs px-3.5 py-3 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 focus:bg-white transition-colors font-semibold"
-                    ></textarea>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Phone Number</label>
-                      <input
-                        type="text"
-                        value={company.phone}
-                        onChange={(e) => updateCompany('phone', e.target.value)}
-                        className="w-full text-xs px-3.5 py-3 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 focus:bg-white transition-colors font-semibold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Billing Email</label>
-                      <input
-                        type="email"
-                        value={company.email}
-                        onChange={(e) => updateCompany('email', e.target.value)}
-                        className="w-full text-xs px-3.5 py-3 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 focus:bg-white transition-colors font-semibold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Website</label>
-                      <input
-                        type="text"
-                        value={company.website}
-                        onChange={(e) => updateCompany('website', e.target.value)}
-                        className="w-full text-xs px-3.5 py-3 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 focus:bg-white transition-colors font-semibold"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Bank Settlement Details</label>
-                    <textarea
-                      rows="2"
-                      value={company.bankDetails}
-                      onChange={(e) => updateCompany('bankDetails', e.target.value)}
-                      className="w-full text-xs px-3.5 py-3 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 focus:bg-white transition-colors font-semibold"
-                    ></textarea>
-                  </div>
-
-                  <div className="flex justify-end pt-2">
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1.5 px-6 py-3 rounded-xl text-white bg-slate-950 hover:bg-brand-blue text-xs font-bold cursor-pointer transition-colors shadow-sm"
-                    >
-                      Save Company Profile
-                    </button>
-                  </div>
-                </form>
-              </motion.div>
-            )}
-
           </AnimatePresence>
         </div>
 

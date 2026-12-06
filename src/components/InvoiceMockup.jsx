@@ -1,67 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useDocument } from '../context/DocumentContext';
 import { renderTemplate } from '../utils/templateParser';
+import { sanitizeTemplateHtml, sanitizeTemplateCss } from '../utils/planAccess';
+import { buildTemplateData, convertNumberToWords } from '../utils/templateData';
 
-// Helper function to convert numeric value to Indian Rupees words
-const convertNumberToWords = (amount) => {
-  const words = {
-    0: '', 1: 'One', 2: 'Two', 3: 'Three', 4: 'Four', 5: 'Five', 6: 'Six', 7: 'Seven', 8: 'Eight', 9: 'Nine',
-    10: 'Ten', 11: 'Eleven', 12: 'Twelve', 13: 'Thirteen', 14: 'Fourteen', 15: 'Fifteen', 16: 'Sixteen',
-    17: 'Seventeen', 18: 'Eighteen', 19: 'Nineteen', 20: 'Twenty', 30: 'Thirty', 40: 'Forty', 50: 'Fifty',
-    60: 'Sixty', 70: 'Seventy', 80: 'Eighty', 90: 'Ninety'
-  };
-
-  const firstWords = ["", "Thousand", "Lakh", "Crore"];
-
-  const formatTens = (num) => {
-    if (num < 20) return words[num];
-    const digit = num % 10;
-    return words[Math.floor(num / 10) * 10] + (digit ? ' ' + words[digit] : '');
-  };
-
-  const formatHundreds = (num) => {
-    const hundred = Math.floor(num / 100);
-    const remainder = num % 100;
-    return (hundred ? words[hundred] + ' Hundred' : '') + (remainder ? (hundred ? ' and ' : '') + formatTens(remainder) : '');
-  };
-
-  if (amount === 0) return 'Zero Rupees only';
-  
-  let integerPart = Math.floor(amount);
-  let decimalPart = Math.round((amount - integerPart) * 100);
-
-  let wordStr = '';
-  
-  if (integerPart > 0) {
-    let parts = [];
-    parts.push(integerPart % 1000);
-    integerPart = Math.floor(integerPart / 1000);
-    
-    while (integerPart > 0) {
-      parts.push(integerPart % 100);
-      integerPart = Math.floor(integerPart / 100);
-    }
-    
-    let partsWords = [];
-    for (let i = 0; i < parts.length; i++) {
-      if (parts[i] > 0) {
-        let partWord = i === 0 ? formatHundreds(parts[i]) : formatTens(parts[i]);
-        let suffix = firstWords[i] ? ' ' + firstWords[i] : '';
-        partsWords.unshift(partWord + suffix);
-      }
-    }
-    
-    wordStr = partsWords.join(' ') + ' Rupees';
-  } else {
-    wordStr = 'Zero Rupees';
-  }
-
-  if (decimalPart > 0) {
-    wordStr += ' and ' + formatTens(decimalPart) + ' Paise';
-  }
-  
-  return wordStr + ' only';
-};
 
 export default function InvoiceMockup({ isCustomizeMode = false, activeDragElement = null, handleDragStart = null }) {
   const {
@@ -89,7 +31,13 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
     ];
     
     if (templateId && !builtInTemplates.includes(templateId)) {
-      fetch(`/api/templates/${templateId}/version/1.0.0`)
+      // The catalog already carries the latest HTML/CSS of uploaded templates
+      const fromCatalog = templates.find(t => t.id === templateId);
+      if (fromCatalog?.html && fromCatalog?.css) {
+        setCustomTemplate({ html: fromCatalog.html, css: fromCatalog.css });
+        return;
+      }
+      fetch(`/api/templates/${templateId}/version/latest`)
         .then(res => {
           if (res.ok) return res.json();
           throw new Error('Failed to load custom template files');
@@ -1037,41 +985,21 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
   };
 
   if (customTemplate) {
-    const renderedHtml = renderTemplate(customTemplate.html, {
-      invoice_number: details.number || '',
-      invoice_date: details.date || '',
-      due_date: details.dueDate || '',
-      subtotal: formatCurrency(totals.subtotal),
-      tax: formatCurrency(totals.taxAmount),
-      discount: formatCurrency(totals.discountAmount),
-      grand_total: formatCurrency(totals.grandTotal),
-      notes: notes,
-      signature: signature,
-      terms: terms,
-      company: company,
-      client: client,
-      details: details,
-      items: items.map((item, idx) => ({
-        ...item,
-        index: idx,
-        index_1: idx + 1,
-        amount: formatCurrency(item.amount),
-        price: formatCurrency(item.price),
-        discount: formatCurrency(item.discount),
-        tax: item.tax ? `${item.tax}%` : '0%'
-      }))
-    });
+    const renderedHtml = renderTemplate(
+      customTemplate.html,
+      buildTemplateData({ company, client, details, items, totals, notes, terms, signature })
+    );
 
     return (
       <div
         id="invoice-mockup-printable"
-        className="w-full text-left relative bg-white shadow-2xl p-8 sm:p-12 min-h-[560px]"
+        className="doc-light w-full text-left relative bg-white shadow-2xl p-8 sm:p-12 min-h-[560px]"
         style={{
           fontFamily: styling.fontFamily === 'font-serif' ? 'Georgia, serif' : styling.fontFamily === 'font-mono' ? 'Courier, monospace' : 'Inter, sans-serif'
         }}
       >
-        <style dangerouslySetInnerHTML={{ __html: customTemplate.css }} />
-        <div dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+        <style dangerouslySetInnerHTML={{ __html: sanitizeTemplateCss(customTemplate.css) }} />
+        <div dangerouslySetInnerHTML={{ __html: sanitizeTemplateHtml(renderedHtml) }} />
       </div>
     );
   }
@@ -1079,7 +1007,7 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
   return (
     <div
       id="invoice-mockup-printable"
-      className={`${getWrapperClass()} ${getFontClass()} ${styling.fontSize}`}
+      className={`doc-light ${getWrapperClass()} ${getFontClass()} ${styling.fontSize}`}
       style={{ 
         backgroundColor: styling.bgColor,
         backgroundImage: matchedTemplate?.bg_image ? `url(${matchedTemplate.bg_image})` : undefined,

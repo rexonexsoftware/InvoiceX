@@ -60,7 +60,9 @@
   border: 1px solid rgba(255, 255, 255, 0.5);
 }
 
-/* Global Dark Mode Overrides for instant high-quality transformation */
+/* Global Dark Mode Overrides for instant high-quality transformation.
+   Invoice/quotation pages are paper documents: anything inside .doc-light keeps its light colours
+   (on screen, in previews and in PDF/image exports). */
 html.dark {
   color-scheme: dark;
 }
@@ -70,51 +72,56 @@ html.dark body {
   color: #f8fafc !important; /* slate-50 */
 }
 
-html.dark .bg-white {
+html.dark .doc-light {
+  color-scheme: light;
+  color: #0f172a; /* default text inside documents stays dark */
+}
+
+html.dark .bg-white:not(.doc-light, .doc-light *) {
   background-color: #1e293b !important; /* slate-800 */
 }
 
-html.dark .bg-slate-50,
-html.dark .bg-slate-50\/50,
-html.dark .bg-slate-50\/70,
-html.dark .bg-slate-100 {
+html.dark .bg-slate-50:not(.doc-light, .doc-light *),
+html.dark .bg-slate-50\/50:not(.doc-light, .doc-light *),
+html.dark .bg-slate-50\/70:not(.doc-light, .doc-light *),
+html.dark .bg-slate-100:not(.doc-light, .doc-light *) {
   background-color: #0f172a !important; /* slate-900 */
 }
 
-html.dark .border-slate-200,
-html.dark .border-slate-200\/50,
-html.dark .border-slate-100 {
+html.dark .border-slate-200:not(.doc-light, .doc-light *),
+html.dark .border-slate-200\/50:not(.doc-light, .doc-light *),
+html.dark .border-slate-100:not(.doc-light, .doc-light *) {
   border-color: #334155 !important; /* slate-700 */
 }
 
-html.dark .text-slate-900,
-html.dark .text-slate-800,
-html.dark .text-slate-750,
-html.dark .text-slate-850,
-html.dark .text-slate-950 {
+html.dark .text-slate-900:not(.doc-light, .doc-light *),
+html.dark .text-slate-800:not(.doc-light, .doc-light *),
+html.dark .text-slate-750:not(.doc-light, .doc-light *),
+html.dark .text-slate-850:not(.doc-light, .doc-light *),
+html.dark .text-slate-950:not(.doc-light, .doc-light *) {
   color: #f8fafc !important; /* slate-50 */
 }
 
-html.dark .text-slate-700,
-html.dark .text-slate-650,
-html.dark .text-slate-655,
-html.dark .text-slate-600 {
+html.dark .text-slate-700:not(.doc-light, .doc-light *),
+html.dark .text-slate-650:not(.doc-light, .doc-light *),
+html.dark .text-slate-655:not(.doc-light, .doc-light *),
+html.dark .text-slate-600:not(.doc-light, .doc-light *) {
   color: #cbd5e1 !important; /* slate-300 */
 }
 
-html.dark .text-slate-500,
-html.dark .text-slate-400 {
+html.dark .text-slate-500:not(.doc-light, .doc-light *),
+html.dark .text-slate-400:not(.doc-light, .doc-light *) {
   color: #94a3b8 !important; /* slate-400 */
 }
 
-html.dark .glassmorphism {
+html.dark .glassmorphism:not(.doc-light, .doc-light *) {
   background: rgba(30, 41, 59, 0.7) !important;
   border-color: rgba(255, 255, 255, 0.15) !important;
 }
 
-html.dark input,
-html.dark select,
-html.dark textarea {
+html.dark input:not(.doc-light, .doc-light *),
+html.dark select:not(.doc-light, .doc-light *),
+html.dark textarea:not(.doc-light, .doc-light *) {
   background-color: #0f172a !important;
   color: #f8fafc !important;
   border-color: #334155 !important;

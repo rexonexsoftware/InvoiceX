@@ -1,0 +1,10 @@
+{
+  "name": "Nordic Minimal",
+  "type": "Invoice",
+  "tag": "Minimal",
+  "min_plan_tier": 1,
+  "description": "Editorial, typography-led invoice with a bold total for designers, studios and freelancers.",
+  "id": "nordic-minimal",
+  "version": "1.0.0",
+  "changelog": "Initial release"
+}

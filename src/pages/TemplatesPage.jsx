@@ -4,117 +4,18 @@ import { Search, ArrowLeft, FileText, ClipboardCopy, ArrowRight, Crown, X, Check
 import { useDocument } from '../context/DocumentContext';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
-
-function MiniHtmlPreview({ html, css }) {
-  const iframeRef = React.useRef(null);
-
-  React.useEffect(() => {
-    if (!iframeRef.current) return;
-    const doc = iframeRef.current.contentDocument || iframeRef.current.contentWindow.document;
-    
-    const mockData = {
-      company: { name: 'REXONEX PRIVATE LTD', email: 'billing@rexonex.in', phone: '+91 9988776655', address: '123 Enterprise St, Chennai, TN' },
-      client: { name: 'Srinivasan G', email: 'srinivasan@client.com', address: '45 Palm View Colony, Chennai, TN' },
-      invoice_number: 'INV-2026-001',
-      invoice_date: '2026-07-16',
-      due_date: '2026-08-16',
-      subtotal: '₹20,000.00',
-      tax: '₹3,600.00',
-      discount: '₹3,600.00',
-      grand_total: '₹20,000.00',
-      notes: 'Twenty Thousand Rupees only',
-      terms: 'Payment is due within 30 days.',
-      signature: 'S.N. Iyangar',
-      items: [
-        { index_1: 1, name: 'Digital Marketing', description: 'SEO optimization and social media management', quantity: '1', price: '₹20,000.00', amount: '₹20,000.00' }
-      ]
-    };
-
-    const compile = (templateStr, data) => {
-      let result = templateStr || '';
-      
-      // Basic fields
-      result = result.replace(/\{\{\s*company\.name\s*\}\}/g, data.company.name);
-      result = result.replace(/\{\{\s*company\.email\s*\}\}/g, data.company.email);
-      result = result.replace(/\{\{\s*company\.phone\s*\}\}/g, data.company.phone);
-      result = result.replace(/\{\{\s*company\.address\s*\}\}/g, data.company.address);
-      result = result.replace(/\{\{\s*client\.name\s*\}\}/g, data.client.name);
-      result = result.replace(/\{\{\s*client\.email\s*\}\}/g, data.client.email);
-      result = result.replace(/\{\{\s*client\.address\s*\}\}/g, data.client.address);
-      result = result.replace(/\{\{\s*invoice_number\s*\}\}/g, data.invoice_number);
-      result = result.replace(/\{\{\s*invoice_date\s*\}\}/g, data.invoice_date);
-      result = result.replace(/\{\{\s*due_date\s*\}\}/g, data.due_date);
-      result = result.replace(/\{\{\s*subtotal\s*\}\}/g, data.subtotal);
-      result = result.replace(/\{\{\s*tax\s*\}\}/g, data.tax);
-      result = result.replace(/\{\{\s*discount\s*\}\}/g, data.discount);
-      result = result.replace(/\{\{\s*grand_total\s*\}\}/g, data.grand_total);
-      result = result.replace(/\{\{\s*notes\s*\}\}/g, data.notes);
-      result = result.replace(/\{\{\s*terms\s*\}\}/g, data.terms);
-      result = result.replace(/\{\{\s*signature\s*\}\}/g, data.signature);
-
-      // Simple loop compiler
-      const loopRegex = /\{%\s*for\s+item\s+in\s+items\s*%\}([\s\S]*?)\{%\s*endfor\s*%\}/g;
-      result = result.replace(loopRegex, (match, loopBody) => {
-        return data.items.map(item => {
-          let body = loopBody;
-          body = body.replace(/\{\{\s*item\.index_1\s*\}\}/g, item.index_1);
-          body = body.replace(/\{\{\s*item\.name\s*\}\}/g, item.name);
-          body = body.replace(/\{\{\s*item\.description\s*\}\}/g, item.description);
-          body = body.replace(/\{\{\s*item\.quantity\s*\}\}/g, item.quantity);
-          body = body.replace(/\{\{\s*item\.price\s*\}\}/g, item.price);
-          body = body.replace(/\{\{\s*item\.amount\s*\}\}/g, item.amount);
-          return body;
-        }).join('');
-      });
-
-      // Clear conditionals
-      result = result.replace(/\{%\s*if[\s\S]*?%\}/g, '');
-      result = result.replace(/\{%\s*endif\s*%\}/g, '');
-
-      return result;
-    };
-
-    const compiledHtml = compile(html, mockData);
-
-    doc.open();
-    doc.write(`
-      <html>
-        <head>
-          <style>
-            ${css || ''}
-            body {
-              margin: 0;
-              padding: 10px !important;
-              box-sizing: border-box;
-              overflow: hidden;
-              transform: scale(0.24);
-              transform-origin: top left;
-              width: 416% !important;
-              height: 416% !important;
-              background-color: #ffffff;
-            }
-          </style>
-        </head>
-        <body>
-          ${compiledHtml}
-        </body>
-      </html>
-    `);
-    doc.close();
-  }, [html, css]);
-
-  return (
-    <iframe
-      ref={iframeRef}
-      title="Mini Template Live Preview"
-      className="w-full h-full border-none select-none pointer-events-none"
-      scrolling="no"
-    />
-  );
-}
+import { canUseTemplate, requiredPlanLabel } from '../utils/planAccess';
+import A4Page from '../components/A4Page';
+import { SampleDocument } from '../components/BuiltInTemplatePreview';
 
 export default function TemplatesPage() {
-  const { user, subscription, templates: templatesFromContext, upgradeSubscription } = useDocument();
+  const { user, subscription, templates: templatesFromContext, fetchSubscriptionActive, startNewDocument } = useDocument();
+  // Set by "Change template" in the editor (read once, like the category filter)
+  const [keepDocument] = useState(() => {
+    const keep = localStorage.getItem('invoicex_keep_document') === '1';
+    localStorage.removeItem('invoicex_keep_document');
+    return keep;
+  });
   const navigate = useNavigate();
   
   React.useEffect(() => {
@@ -126,7 +27,12 @@ export default function TemplatesPage() {
   const [searchQuery, setSearchQuery] = useState('');
   
   // Upgrade Modal states
-  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  // The Account page's "Upgrade" button opens this window directly
+  const [showUpgradeModal, setShowUpgradeModal] = useState(() => {
+    const open = localStorage.getItem('invoicex_open_upgrade') === '1';
+    localStorage.removeItem('invoicex_open_upgrade');
+    return open;
+  });
   const [selectedPlanId, setSelectedPlanId] = useState(null);
   const [couponCode, setCouponCode] = useState('');
   const [couponDiscount, setCouponDiscount] = useState(null);
@@ -339,7 +245,11 @@ export default function TemplatesPage() {
       combinedTemplatesMap.set(t.id, { ...(combinedTemplatesMap.get(t.id) || {}), ...t });
     });
   }
-  const rawTemplatesList = Array.from(combinedTemplatesMap.values());
+  // Uploaded (HTML) designs first - they are the newest and richest layouts - then the built-ins
+  const rawTemplatesList = Array.from(combinedTemplatesMap.values())
+    .map((t, i) => ({ t, i }))
+    .sort((a, b) => (b.t.html ? 1 : 0) - (a.t.html ? 1 : 0) || a.i - b.i)
+    .map(({ t }) => t);
 
   const templatesList = rawTemplatesList;
 
@@ -351,16 +261,23 @@ export default function TemplatesPage() {
     return matchesSearch && matchesCategory;
   });
 
-  const handleUseTemplate = (template) => {
-    const isPremium = template.is_premium === 1;
-    const hasPremiumAccess = subscription?.plan?.premium_templates === 1;
+  // After an upgrade, open the template the customer had picked
+  const openPendingTemplate = async (id) => {
+    const tpl = templatesFromContext.find(t => t.id === id);
+    if (!keepDocument) await startNewDocument(tpl?.type);
+    navigate(`/template-builder/${id}`);
+  };
 
-    if (isPremium && !hasPremiumAccess) {
+  const handleUseTemplate = async (template) => {
+    if (!canUseTemplate(template, subscription, user)) {
       setPendingTemplateId(template.id);
       setShowUpgradeModal(true);
-    } else {
-      navigate(`/template-builder/${template.id}`);
+      return;
     }
+    // Coming from "Change template" in the editor: keep the document being edited.
+    // Otherwise this is a new document, started from the customer's saved defaults.
+    if (!keepDocument) await startNewDocument(template.type);
+    navigate(`/template-builder/${template.id}`);
   };
 
   const handleValidateCoupon = async () => {
@@ -407,6 +324,11 @@ export default function TemplatesPage() {
         body: JSON.stringify({ planId: selectedPlanId, couponCode })
       });
       const orderData = await orderRes.json();
+      if (orderRes.ok && !orderData.is_mock && !window.Razorpay) {
+        alert('Could not load the Razorpay checkout. Please check your internet connection and try again.');
+        setIsProcessingUpgrade(false);
+        return;
+      }
       if (!orderRes.ok) {
         alert(orderData.error || 'Failed to initialize payment.');
         setIsProcessingUpgrade(false);
@@ -423,18 +345,12 @@ export default function TemplatesPage() {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${token}`
               },
-              body: JSON.stringify({
-                planId: selectedPlanId,
-                couponCode,
-                // Mock details to verify signature
-                razorpay_payment_id: `pay_mock_${Date.now()}`,
-                razorpay_order_id: orderData.order_id,
-                razorpay_signature: 'mock_signature'
-              })
+              // Mock mode (PAYMENT_MODE=mock on the server): the stored order is all that's needed
+              body: JSON.stringify({ razorpay_order_id: orderData.order_id })
             });
             const verifyData = await verifyRes.json();
             if (verifyRes.ok) {
-              await upgradeSubscription(selectedPlanId, couponCode);
+              await fetchSubscriptionActive();
               setUpgradeSuccessMsg('Payment Successful! Plan Upgraded.');
               setTimeout(() => {
                 setShowUpgradeModal(false);
@@ -443,7 +359,7 @@ export default function TemplatesPage() {
                 setCouponDiscount(null);
                 setCouponSuccess('');
                 if (pendingTemplateId) {
-                  navigate(`/template-builder/${pendingTemplateId}`);
+                  openPendingTemplate(pendingTemplateId);
                   setPendingTemplateId(null);
                 }
               }, 1500);
@@ -465,7 +381,7 @@ export default function TemplatesPage() {
         amount: orderData.amount,
         currency: orderData.currency,
         name: 'INVOICEX',
-        description: `Upgrade Plan`,
+        description: orderData.plan_name ? `Upgrade to ${orderData.plan_name}` : 'Upgrade Plan',
         order_id: orderData.order_id,
         handler: async function (response) {
           // 3. Confirm and upgrade on payment success
@@ -477,8 +393,6 @@ export default function TemplatesPage() {
                 'Authorization': `Bearer ${token}`
               },
               body: JSON.stringify({
-                planId: selectedPlanId,
-                couponCode,
                 razorpay_payment_id: response.razorpay_payment_id,
                 razorpay_order_id: response.razorpay_order_id,
                 razorpay_signature: response.razorpay_signature
@@ -486,7 +400,7 @@ export default function TemplatesPage() {
             });
             const verifyData = await verifyRes.json();
             if (verifyRes.ok) {
-              await upgradeSubscription(selectedPlanId, couponCode); // Sync state locally
+              await fetchSubscriptionActive(); // Refresh plan from the server
               setUpgradeSuccessMsg('Payment Successful! Plan Upgraded.');
               setTimeout(() => {
                 setShowUpgradeModal(false);
@@ -495,7 +409,7 @@ export default function TemplatesPage() {
                 setCouponDiscount(null);
                 setCouponSuccess('');
                 if (pendingTemplateId) {
-                  navigate(`/template-builder/${pendingTemplateId}`);
+                  openPendingTemplate(pendingTemplateId);
                   setPendingTemplateId(null);
                 }
               }, 1500);
@@ -551,123 +465,6 @@ export default function TemplatesPage() {
     return active ? Number(active.price).toFixed(2) : '0.00';
   };
 
-  const renderMiniStyle = (id, name, type) => {
-    const isQuote = type === 'Quotation';
-    const isGst = id.includes('gst');
-    
-    // Style configurations based on template ID
-    let headerClass = "flex justify-between items-center pb-2 border-b border-slate-100";
-    let brandBg = "bg-brand-blue";
-    let accentText = "text-brand-blue";
-    let wrapperExtraClass = "";
-    let logoText = "IX";
-    
-    if (id === 'retro-kraft') {
-      wrapperExtraClass = "bg-[#FAF7F2] text-amber-950 border-2 border-dashed border-amber-800/30 font-mono";
-      headerClass = "flex justify-between items-center pb-2 border-b border-amber-800/30";
-      brandBg = "bg-amber-900 text-amber-100 font-mono";
-      accentText = "text-amber-900 font-bold font-mono";
-      logoText = "📐";
-    } else if (id === 'cyberpunk-dark') {
-      wrapperExtraClass = "bg-slate-950 text-slate-100 border-cyan-500/40 shadow-cyan-500/10";
-      headerClass = "flex justify-between items-center p-2 bg-slate-900 border-b border-cyan-500/30 rounded-t-lg -mx-3.5 -mt-3.5 pb-2";
-      brandBg = "bg-cyan-500 text-slate-950 font-mono";
-      accentText = "text-cyan-400 font-mono";
-      logoText = "⚡";
-    } else if (id === 'swiss-modern') {
-      wrapperExtraClass = "border-l-8 border-l-orange-500 bg-white shadow-md";
-      headerClass = "flex justify-between items-center pb-2 border-b-2 border-slate-900";
-      brandBg = "bg-slate-950 text-white font-black";
-      accentText = "text-orange-600 font-black";
-      logoText = "SW";
-    } else if (id === 'luxury-gold') {
-      wrapperExtraClass = "font-serif border border-amber-300 bg-emerald-950/5";
-      headerClass = "flex justify-between items-center p-2.5 bg-emerald-950 text-amber-300 rounded-t-lg -mx-3.5 -mt-3.5 pb-2.5";
-      brandBg = "bg-amber-400 text-emerald-950 font-bold";
-      accentText = "text-amber-600 font-bold";
-      logoText = "👑";
-    } else if (id === 'split-sidebar') {
-      wrapperExtraClass = "border-l-4 border-l-indigo-600 bg-indigo-50/20";
-      headerClass = "flex justify-between items-center pb-2 border-b border-indigo-100";
-      brandBg = "bg-indigo-600 text-white";
-      accentText = "text-indigo-600 font-bold";
-      logoText = "SP";
-    } else if (id === 'glassmorphism') {
-      wrapperExtraClass = "bg-gradient-to-br from-pink-500/10 via-purple-500/10 to-indigo-500/10 backdrop-blur-md border border-white/60";
-      headerClass = "flex justify-between items-center p-2 bg-white/70 backdrop-blur border border-white/80 rounded-t-lg -mx-3.5 -mt-3.5 pb-2";
-      brandBg = "bg-gradient-to-r from-pink-500 to-purple-600 text-white";
-      accentText = "text-purple-600 font-bold";
-      logoText = "✨";
-    } else if (id === 'modern-blue' || id === 'prof-quote') {
-      headerClass = "flex justify-between items-center p-2 bg-blue-600 text-white rounded-t-lg -mx-3.5 -mt-3.5 pb-2";
-      brandBg = "bg-white text-blue-600";
-      accentText = "text-blue-600";
-      logoText = "MB";
-    } else if (id === 'elegant') {
-      wrapperExtraClass = "font-serif border-t-4 border-amber-500";
-      accentText = "text-amber-600";
-      brandBg = "bg-amber-100 text-amber-700";
-      logoText = "EL";
-    } else if (id === 'premium-invoice' || id === 'business-proposal' || id === 'premium' || id === 'premium-invoice') {
-      headerClass = "flex justify-between items-center p-2.5 bg-slate-950 text-white rounded-t-lg -mx-3.5 -mt-3.5 pb-2.5";
-      brandBg = "bg-amber-500 text-slate-950";
-      accentText = "text-amber-500";
-      logoText = "★";
-    } else if (isGst) {
-      headerClass = "flex justify-between items-center pb-2 border-b border-emerald-100";
-      brandBg = "bg-emerald-600";
-      accentText = "text-emerald-600";
-      logoText = "TX";
-    } else if (id === 'minimal' || id === 'service-quote') {
-      wrapperExtraClass = "border-none shadow-none bg-slate-50/50";
-      headerClass = "flex justify-between items-center pb-1.5";
-      brandBg = "bg-slate-700";
-      accentText = "text-slate-700";
-    }
-
-    return (
-      <div className={`w-full h-full bg-white flex flex-col justify-between p-3.5 rounded-xl border border-slate-200 text-[6px] shadow-sm select-none ${wrapperExtraClass}`}>
-        {/* Header */}
-        <div className={headerClass}>
-          <div className="flex items-center gap-0.5">
-            <span className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[4px] font-bold ${brandBg}`}>
-              {logoText}
-            </span>
-            <span className="font-extrabold text-[5px]">INVOICEX</span>
-          </div>
-          <span className="text-[4px] font-bold opacity-60">
-            {isQuote ? '#EST-901' : '#INV-001'}
-          </span>
-        </div>
-        
-        {/* Document Label */}
-        <div className={`py-1 text-left font-black text-[5px] ${accentText}`}>
-          {isQuote ? 'ESTIMATE / QUOTE' : 'TAX INVOICE'}
-        </div>
-
-        {/* Content rows */}
-        <div className="space-y-1.5 py-1.5 text-left">
-          <div className="h-1 bg-slate-100 rounded w-2/3"></div>
-          <div className="h-1 bg-slate-100 rounded w-1/2"></div>
-        </div>
-
-        {/* Tax breakdown for GST templates */}
-        {isGst && (
-          <div className="grid grid-cols-2 gap-1 py-1 text-[4px] text-slate-400 font-bold">
-            <div className="bg-emerald-50/50 p-0.5 border border-emerald-100 text-center text-emerald-700">CGST 9%</div>
-            <div className="bg-emerald-50/50 p-0.5 border border-emerald-100 text-center text-emerald-700">SGST 9%</div>
-          </div>
-        )}
-
-        {/* Total Billed */}
-        <div className="flex justify-between items-center pt-2 border-t border-slate-100 text-slate-900 font-bold">
-          <span className="text-slate-450 text-[4px] font-semibold">Billed:</span>
-          <span className={accentText}>₹45,000</span>
-        </div>
-      </div>
-    );
-  };
-
   return (
     <div className="w-full min-h-screen bg-slate-50 flex flex-col font-sans relative">
       <Navbar />
@@ -711,7 +508,7 @@ export default function TemplatesPage() {
         {/* Categories Segmented Toggle Switch Bar */}
         <div className="flex flex-col sm:flex-row justify-between items-center border-b border-slate-200 pb-5 mb-10 gap-4 select-none">
           {/* Segmented Toggle Switch */}
-          <div className="inline-flex bg-slate-200/60 p-1 rounded-2xl select-none">
+          <div className="inline-flex bg-slate-200/60 dark:bg-slate-800 dark:ring-1 dark:ring-slate-700 p-1 rounded-2xl select-none">
             <button
               onClick={() => setActiveCategory('Invoice')}
               className={`flex items-center gap-1.5 px-6 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
@@ -750,24 +547,20 @@ export default function TemplatesPage() {
                 className="group relative bg-white rounded-3xl border border-slate-200/80 p-5 shadow-sm hover:shadow-xl hover:scale-[1.02] hover:border-slate-300 transition-all duration-300 flex flex-col justify-between overflow-hidden text-left"
               >
                 {/* Premium Banner Badge (Canva Crown Style) */}
-                {(template.is_premium === 1 || template.isPremium === 1) && (
+                {requiredPlanLabel(template) !== 'Free' && (
                   <div className="absolute top-3 left-3 bg-gradient-to-r from-amber-500 to-yellow-400 text-white text-[9px] font-black px-2.5 py-1 rounded-full shadow-md flex items-center gap-1 z-20 select-none">
                     <Crown className="w-3 h-3 text-white fill-white animate-pulse" />
-                    <span>PREMIUM</span>
+                    <span>{requiredPlanLabel(template).toUpperCase()}{requiredPlanLabel(template) === 'Enterprise' ? '' : '+'}</span>
                   </div>
                 )}
 
-                {/* Preview */}
-                <div className={`aspect-[4/3] rounded-2xl bg-gradient-to-br ${template.bg_gradient || 'from-slate-50 to-slate-100'} p-6 flex items-center justify-center border-b border-slate-100 group-hover:scale-[1.01] transition-transform`}>
-                  <div className="w-40 h-52 shadow-md rounded-xl overflow-hidden transition-all group-hover:shadow-lg bg-white flex items-center justify-center relative">
-                    {template.html && template.css ? (
-                      <MiniHtmlPreview html={template.html} css={template.css} />
-                    ) : template.preview_image && !template.preview_image.includes('/public/template_') ? (
-                      <img src={template.preview_image} className="w-full h-full object-cover" alt={template.name} />
-                    ) : (
-                      renderMiniStyle(template.id, template.name, template.type)
-                    )}
-                  </div>
+                {/* Preview: the real template rendered with sample data, top of the A4 page */}
+                <div className={`relative rounded-2xl bg-gradient-to-br ${template.bg_gradient || 'from-slate-100 to-slate-200'} px-5 pt-5 overflow-hidden border border-slate-100`}>
+                  <A4Page cropAspect={4 / 3.6} className="rounded-t-lg shadow-lg ring-1 ring-slate-900/5 bg-white transition-shadow group-hover:shadow-xl">
+                    <div className="doc-light">
+                      <SampleDocument templateId={template.id} docType={template.type} />
+                    </div>
+                  </A4Page>
                 </div>
 
                 {/* Details */}

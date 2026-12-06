@@ -1,0 +1,70 @@
+<div class="ixn">
+  <header class="ixn-head">
+    <div>
+      {% if company.logo %}<img class="ixn-logo" src="{{ company.logo }}" alt="logo">{% endif %}
+      <p class="ixn-company">{{ company.name }}</p>
+    </div>
+    <p class="ixn-doc">{{ doc_title }}</p>
+  </header>
+
+  <h1 class="ixn-amount">{{ grand_total }}</h1>
+  <p class="ixn-sub">{{ due_label }} {{ due_date }} &nbsp;&middot;&nbsp; {{ payment_terms }}</p>
+
+  <section class="ixn-cols">
+    <div>
+      <p class="ixn-k">To</p>
+      <p class="ixn-v">{{ client.name }}</p>
+      {% if client.companyName %}<p>{{ client.companyName }}</p>{% endif %}
+      <p class="ixn-pre ixn-dim">{{ client.address }}</p>
+      {% if client.gstNumber %}<p class="ixn-dim">GSTIN {{ client.gstNumber }}</p>{% endif %}
+    </div>
+    <div>
+      <p class="ixn-k">From</p>
+      <p class="ixn-v">{{ company.name }}</p>
+      <p class="ixn-pre ixn-dim">{{ company.address }}</p>
+      {% if gst_enabled %}<p class="ixn-dim">GSTIN {{ company.gstNumber }}</p>{% endif %}
+    </div>
+    <div class="ixn-facts">
+      <p class="ixn-k">Number</p><p class="ixn-v">{{ invoice_number }}</p>
+      <p class="ixn-k">Issued</p><p class="ixn-v">{{ invoice_date }}</p>
+      <p class="ixn-k">Supply</p><p class="ixn-v">{{ place_of_supply }}</p>
+    </div>
+  </section>
+
+  <table class="ixn-table">
+    <thead><tr><th class="ixn-l">Description</th><th>HSN</th><th>Qty</th><th>Rate</th><th>GST</th><th>Amount</th></tr></thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td class="ixn-l"><span class="ixn-idx">{{ item.index_1 }}</span><span class="ixn-item">{{ item.name }}</span>{% if item.description %}<span class="ixn-desc">{{ item.description }}</span>{% endif %}</td>
+        <td class="ixn-dim">{{ item.hsn }}</td>
+        <td>{{ item.quantity }}</td>
+        <td>{{ item.price }}</td>
+        <td class="ixn-dim">{{ item.tax }}</td>
+        <td class="ixn-b">{{ item.amount }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <section class="ixn-sum">
+    <div class="ixn-sum-left">
+      <p class="ixn-k">In words</p>
+      <p>{{ amount_in_words }}</p>
+    </div>
+    <div class="ixn-sum-right">
+      <div class="ixn-row"><span>Subtotal</span><span>{{ subtotal }}</span></div>
+      {% if has_discount %}<div class="ixn-row"><span>Discount</span><span>&minus;{{ discount }}</span></div>{% endif %}
+      {% if show_cgst_sgst %}<div class="ixn-row"><span>CGST</span><span>{{ cgst }}</span></div><div class="ixn-row"><span>SGST</span><span>{{ sgst }}</span></div>{% endif %}
+      {% if show_igst %}<div class="ixn-row"><span>IGST</span><span>{{ igst }}</span></div>{% endif %}
+      {% if has_round_off %}<div class="ixn-row"><span>Round off</span><span>{{ round_off }}</span></div>{% endif %}
+      <div class="ixn-total"><span>Total</span><span>{{ grand_total }}</span></div>
+    </div>
+  </section>
+
+  <footer class="ixn-foot">
+    <div><p class="ixn-k">Payment</p><p class="ixn-pre ixn-dim">{{ company.bankDetails }}</p></div>
+    <div>{% if terms %}<p class="ixn-k">Terms</p><p class="ixn-pre ixn-dim">{{ terms }}</p>{% endif %}</div>
+    <div><p class="ixn-k">Contact</p><p class="ixn-dim">{{ company.email }}</p><p class="ixn-dim">{{ company.phone }}</p><p class="ixn-sig">{{ signature }}</p></div>
+  </footer>
+</div>

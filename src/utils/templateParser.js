@@ -14,8 +14,13 @@ export function renderTemplate(htmlTemplate, data) {
     const list = listName.split('.').reduce((acc, part) => acc && acc[part], data) || [];
     if (!Array.isArray(list)) return '';
 
+    const isTruthy = (v) => !(!v || (Array.isArray(v) && v.length === 0));
+    const itemIfRegex = new RegExp(`\\{%\\s*if\\s+${itemName}\\.([\\w_]+)\\s*%\\}([\\s\\S]*?)\\{%\\s*endif\\s*%\\}`, 'g');
+
     return list.map((item, index) => {
       let itemHtml = innerHtml;
+      // Conditionals on the current item (e.g. {% if item.description %}) are resolved per item
+      itemHtml = itemHtml.replace(itemIfRegex, (m, key, inner) => (isTruthy(item[key]) ? inner : ''));
       // Replace item variables (e.g., {{ item.name }} or {{ item.price }})
       const itemVarRegex = new RegExp(`\\{\\{\\s*${itemName}\\.([\\w_]+)\\s*\\}\\}`, 'g');
       itemHtml = itemHtml.replace(itemVarRegex, (m, key) => {

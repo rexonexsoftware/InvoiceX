@@ -1,0 +1,50 @@
+/* Crisp Quote - clean everyday quotation. Scoped under .ixq */
+.ixq { --ixq-accent: #0284c7; --ixq-soft: #f0f9ff; --ixq-ink: #0f172a; --ixq-dim: #64748b; --ixq-line: #e2e8f0;
+  font-family: 'Inter', system-ui, sans-serif; font-size: 11.5px; line-height: 1.5; color: var(--ixq-ink); background: #fff;
+  border-top: 6px solid var(--ixq-accent); padding-top: 22px; }
+.ixq * { box-sizing: border-box; margin: 0; padding: 0; }
+.ixq b { font-weight: 600; }
+.ixq-pre { white-space: pre-line; }
+.ixq-dim { color: var(--ixq-dim); }
+.ixq-small { font-size: 10.5px; }
+.ixq-l { text-align: left !important; }
+.ixq-r { text-align: right !important; }
+.ixq-mt { margin-top: 12px; }
+.ixq-label { font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; color: var(--ixq-accent); margin-bottom: 4px; }
+
+.ixq-head { display: flex; justify-content: space-between; gap: 24px; }
+.ixq-brand { display: flex; gap: 12px; max-width: 58%; }
+.ixq-logo { width: 50px; height: 50px; object-fit: contain; }
+.ixq-brand h2 { font-family: 'Poppins', 'Inter', sans-serif; font-size: 17px; font-weight: 700; margin-bottom: 3px; }
+.ixq-title { text-align: right; }
+.ixq-title h1 { font-family: 'Poppins', 'Inter', sans-serif; font-size: 28px; font-weight: 800; color: var(--ixq-accent); text-transform: uppercase; letter-spacing: .04em; line-height: 1.1; }
+.ixq-meta { margin: 10px 0 0 auto; border-collapse: collapse; }
+.ixq-meta td { padding: 2px 0 2px 16px; }
+.ixq-meta td:first-child { color: var(--ixq-dim); text-align: left; }
+.ixq-meta td:last-child { font-weight: 700; text-align: right; }
+.ixq-hl { color: var(--ixq-accent); }
+
+.ixq-to { display: flex; gap: 20px; margin: 24px 0; padding: 14px 16px; background: var(--ixq-soft); border-radius: 10px; }
+.ixq-to > div { flex: 1; }
+.ixq-name { font-size: 13.5px; font-weight: 700; }
+
+.ixq-table { width: 100%; border-collapse: collapse; }
+.ixq-table th { background: var(--ixq-accent); color: #fff; font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; padding: 9px 10px; text-align: center; }
+.ixq-table th:first-child { border-radius: 8px 0 0 8px; }
+.ixq-table th:last-child { border-radius: 0 8px 8px 0; }
+.ixq-table td { padding: 11px 10px; text-align: center; border-bottom: 1px solid var(--ixq-line); vertical-align: top; }
+.ixq-table tbody tr:nth-child(even) td { background: #fafcff; }
+
+.ixq-bottom { display: flex; gap: 28px; margin-top: 18px; }
+.ixq-left { flex: 1; }
+.ixq-words { font-weight: 600; }
+.ixq-totals { width: 42%; }
+.ixq-row { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid #f1f5f9; color: #334155; }
+.ixq-grand { display: flex; justify-content: space-between; margin-top: 8px; padding: 11px 14px; border-radius: 8px; background: var(--ixq-soft);
+  border: 1px solid #bae6fd; color: var(--ixq-accent); font-size: 16px; font-weight: 800; }
+
+.ixq-accept { display: flex; gap: 40px; margin-top: 34px; }
+.ixq-accept > div { flex: 1; }
+.ixq-sig { font-family: 'Brush Script MT', 'Segoe Script', cursive; font-size: 21px; min-height: 30px; }
+.ixq-line { border-top: 1px solid #334155; padding-top: 4px; font-size: 10px; color: var(--ixq-dim); }
+.ixq-foot { margin-top: 26px; text-align: center; font-size: 10.5px; color: #94a3b8; }

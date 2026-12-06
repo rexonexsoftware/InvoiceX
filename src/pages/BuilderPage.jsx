@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useDocument } from '../context/DocumentContext';
 import InvoiceMockup from '../components/InvoiceMockup';
+import DocTypeLock from '../components/DocTypeLock';
+import A4Page from '../components/A4Page';
+import { canUseTemplate, requiredPlanLabel } from '../utils/planAccess';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { 
@@ -88,8 +91,16 @@ export default function BuilderPage() {
     styling,
     updateStyling,
     subscription,
-    templates
+    templates,
+    saveCompanyProfile
   } = useDocument();
+  const [defaultsSaved, setDefaultsSaved] = useState(null); // null | 'ok' | 'error'
+
+  const handleSaveCompanyDefaults = async () => {
+    const ok = await saveCompanyProfile();
+    setDefaultsSaved(ok ? 'ok' : 'error');
+    setTimeout(() => setDefaultsSaved(null), 3000);
+  };
 
   useEffect(() => {
     if (!user) {
@@ -100,15 +111,13 @@ export default function BuilderPage() {
   useEffect(() => {
     if (templates && templates.length > 0 && templateId) {
       const activeTemplate = templates.find(t => t.id === templateId);
-      if (activeTemplate && activeTemplate.is_premium === 1) {
-        const hasPremiumAccess = subscription?.plan?.premium_templates === 1;
-        if (!hasPremiumAccess) {
-          alert('This is a Premium template. Please upgrade your subscription to access it.');
-          navigate('/templates');
-        }
+      // Wait for the subscription to load before deciding
+      if (activeTemplate && subscription && !canUseTemplate(activeTemplate, subscription, user)) {
+        alert(`This template needs the ${requiredPlanLabel(activeTemplate)} plan or higher. Please upgrade your subscription to use it.`);
+        navigate('/templates');
       }
     }
-  }, [templates, templateId, subscription, navigate]);
+  }, [templates, templateId, subscription, user, navigate]);
 
   const [step, setStep] = useState(1);
   const [activePane, setActivePane] = useState('form'); // 'form' or 'preview' for mobile view
@@ -320,9 +329,16 @@ export default function BuilderPage() {
           <div className={`bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-sm text-left ${activePane === 'form' ? 'block' : 'hidden lg:block'}`}>
             {step === 1 && (
               <div className="space-y-5 animate-fadeIn">
-                <h3 className="text-base font-extrabold text-slate-950 uppercase tracking-wider mb-4 pb-2 border-b">
-                  1. Company Information
-                </h3>
+                <div className="flex items-end justify-between gap-3 mb-4 pb-2 border-b">
+                  <h3 className="text-base font-extrabold text-slate-950 uppercase tracking-wider">
+                    1. Company Information
+                  </h3>
+                  <button type="button" onClick={handleSaveCompanyDefaults}
+                    title="Use these company details on every new document"
+                    className="text-[10px] font-bold text-slate-500 hover:text-slate-950 underline underline-offset-2 cursor-pointer whitespace-nowrap">
+                    {defaultsSaved === 'ok' ? 'Saved as default ✓' : defaultsSaved === 'error' ? 'Could not save' : 'Save as my default'}
+                  </button>
+                </div>
                 
                 {/* Logo Upload widget */}
                 <div>
@@ -616,24 +632,7 @@ export default function BuilderPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-4 border-b border-slate-100">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Doc Type</label>
-                    <select
-                      value={details.docType}
-                      onChange={(e) => {
-                        updateDetails('docType', e.target.value);
-                        // Initialize correct sequential prefixes on toggle
-                        if (e.target.value === 'quotation') {
-                          updateDetails('number', `QT-${Date.now().toString().slice(-4)}`);
-                          updateDetails('status', 'Draft');
-                        } else {
-                          updateDetails('number', `INV-${Date.now().toString().slice(-4)}`);
-                          updateDetails('status', 'Draft');
-                        }
-                      }}
-                      className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none focus:border-brand-blue"
-                    >
-                      <option value="invoice">Invoice</option>
-                      <option value="quotation">Quotation / Estimate</option>
-                    </select>
+                    <DocTypeLock docType={details.docType} />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Doc Number</label>
@@ -1085,9 +1084,10 @@ export default function BuilderPage() {
                 </div>
               </div>
               <div className="max-h-[580px] overflow-y-auto overflow-x-hidden rounded-2xl border border-slate-300 bg-white/60 [scrollbar-width:thin]">
-                <div className="scale-[0.80] md:scale-[0.88] origin-top">
+                {/* Laid out at real A4 width and scaled down, so it matches the Preview page and the PDF */}
+                <A4Page interactive>
                   <InvoiceMockup />
-                </div>
+                </A4Page>
               </div>
             </div>
           </div>

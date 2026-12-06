@@ -4,6 +4,9 @@ import { useDocument } from '../../context/DocumentContext';
 import { motion, AnimatePresence } from 'framer-motion';
 import Navbar from '../../components/Navbar';
 import Footer from '../../components/Footer';
+import { PLAN_TIER_OPTIONS, templateMinTier, requiredPlanLabel } from '../../utils/planAccess';
+import TemplatePreviewFrame from '../../components/TemplatePreviewFrame';
+import BuiltInTemplatePreview from '../../components/BuiltInTemplatePreview';
 import {
   Users,
   CreditCard,
@@ -32,7 +35,8 @@ import {
   Crown,
   Download,
   Terminal,
-  Filter
+  Filter,
+  Eye
 } from 'lucide-react';
 
 export default function AdminDashboard() {
@@ -84,10 +88,11 @@ export default function AdminDashboard() {
   
   const [showAddTemplateModal, setShowAddTemplateModal] = useState(false);
   const [isEditingTemplate, setIsEditingTemplate] = useState(false);
-  const [newTemplateData, setNewTemplateData] = useState({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '', preview_image: '', html: '', css: '', version: '1.0.0' });
+  const [previewTemplate, setPreviewTemplate] = useState(null); // { name, type, html, css, loading, builtIn, image }
+  const [newTemplateData, setNewTemplateData] = useState({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, min_plan_tier: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '', preview_image: '', html: '', css: '', version: '1.0.0' });
   
   const [showAddCouponModal, setShowAddCouponModal] = useState(false);
-  const [newCouponData, setNewCouponData] = useState({ code: '', discount_type: 'percent', discount_value: 0, expiry_date: '', is_active: 1 });
+  const [newCouponData, setNewCouponData] = useState({ code: '', discount_type: 'percent', discount_value: 0, expiry_date: '', is_active: 1, max_uses: '', once_per_user: 1 });
   
   const [showAddNotifModal, setShowAddNotifModal] = useState(false);
   const [newNotifData, setNewNotifData] = useState({ title: '', message: '', type: 'info', is_active: 1, target_plan: 'all' });
@@ -292,7 +297,7 @@ export default function AdminDashboard() {
       });
       if (res.ok) {
         setShowAddTemplateModal(false);
-        setNewTemplateData({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '', preview_image: '', html: '', css: '', version: '1.0.0' });
+        setNewTemplateData({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, min_plan_tier: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '', preview_image: '', html: '', css: '', version: '1.0.0' });
         fetchAllData();
       } else {
         const data = await res.json();
@@ -318,6 +323,23 @@ export default function AdminDashboard() {
     }
   };
 
+  const handlePreviewTemplateClick = async (template) => {
+    setPreviewTemplate({ name: template.name, type: template.type, loading: true });
+    try {
+      const res = await fetch(`/api/templates/${template.id}/version/latest`);
+      if (res.ok) {
+        const data = await res.json();
+        setPreviewTemplate({ name: template.name, type: template.type, html: data.html, css: data.css, version: data.version, loading: false });
+      } else {
+        // Built-in layouts are coded in the app and have no uploaded HTML
+        setPreviewTemplate({ id: template.id, name: template.name, type: template.type, builtIn: true, loading: false });
+      }
+    } catch (err) {
+      console.error('Failed to load template preview:', err);
+      setPreviewTemplate({ name: template.name, type: template.type, error: true, loading: false });
+    }
+  };
+
   const handleEditTemplateClick = async (template) => {
     setIsEditingTemplate(true);
     let htmlContent = '';
@@ -325,7 +347,7 @@ export default function AdminDashboard() {
     let versionTag = '1.0.0';
     
     try {
-      const res = await fetch(`/api/templates/${template.id}/version/1.0.0`);
+      const res = await fetch(`/api/templates/${template.id}/version/latest`);
       if (res.ok) {
         const data = await res.json();
         htmlContent = data.html || '';
@@ -343,6 +365,7 @@ export default function AdminDashboard() {
       tag: template.tag || '',
       description: template.description || '',
       is_premium: template.is_premium === 1 ? 1 : 0,
+      min_plan_tier: templateMinTier(template),
       bg_gradient: template.bg_gradient || '',
       border_color: template.border_color || '',
       layout_type: template.layout_type || 'gst-invoice',
@@ -368,7 +391,7 @@ export default function AdminDashboard() {
       });
       if (res.ok) {
         setShowAddCouponModal(false);
-        setNewCouponData({ code: '', discount_type: 'percent', discount_value: 0, expiry_date: '', is_active: 1 });
+        setNewCouponData({ code: '', discount_type: 'percent', discount_value: 0, expiry_date: '', is_active: 1, max_uses: '', once_per_user: 1 });
         fetchAllData();
       }
     } catch (err) {
@@ -842,6 +865,7 @@ export default function AdminDashboard() {
                                 <th className="p-4">User</th>
                                 <th className="p-4">Role</th>
                                 <th className="p-4">Subscription Plan</th>
+                                <th className="p-4">Downloads (30 days)</th>
                                 <th className="p-4">Status</th>
                                 <th className="p-4">Created Date</th>
                                 <th className="p-4 text-center">Actions</th>
@@ -855,7 +879,31 @@ export default function AdminDashboard() {
                                     <div className="text-[10px] text-slate-400 mt-0.5">{u.email}</div>
                                   </td>
                                   <td className="p-4 uppercase text-[10px]">{u.role}</td>
-                                  <td className="p-4 text-slate-900 font-bold">{u.plan_name || 'Free Plan'}</td>
+                                  <td className="p-4">
+                                    <div className="text-slate-900 font-bold">{u.plan_name || 'Free Plan'}</div>
+                                    <div className="text-[10px] text-slate-400 mt-0.5">
+                                      {u.plan_ends_at
+                                        ? (new Date(u.plan_ends_at) < new Date() ? 'Expired ' : 'Until ') + new Date(u.plan_ends_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+                                        : 'No end date'}
+                                    </div>
+                                  </td>
+                                  <td className="p-4">
+                                    {(() => {
+                                      const limit = Number(u.download_limit);
+                                      const used = Number(u.downloads_30d) || 0;
+                                      if (u.role === 'superadmin' || limit === -1) return <span className="font-bold text-slate-900">{used} <span className="text-[10px] text-slate-400 font-semibold">/ unlimited</span></span>;
+                                      const pct = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+                                      return (
+                                        <div className="min-w-[90px]">
+                                          <span className={`font-bold ${pct >= 80 ? 'text-amber-600' : 'text-slate-900'}`}>{used}</span>
+                                          <span className="text-[10px] text-slate-400 font-semibold"> / {limit || 0}</span>
+                                          <div className="h-1 mt-1 rounded-full bg-slate-100 overflow-hidden">
+                                            <div className={`h-full ${pct >= 80 ? 'bg-amber-500' : 'bg-sky-500'}`} style={{ width: `${pct}%` }} />
+                                          </div>
+                                        </div>
+                                      );
+                                    })()}
+                                  </td>
                                   <td className="p-4">
                                     <span className={`inline-block text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${getStatusBadge(u.status)}`}>
                                       {u.status}
@@ -927,7 +975,7 @@ export default function AdminDashboard() {
                             </li>
                             <li className="flex items-center gap-2">
                               <span className="w-1.5 h-1.5 rounded-full bg-slate-900"></span>
-                              <span>Premium Templates: {plan.premium_templates === 1 ? 'Yes (Access All)' : 'No (Standard only)'}</span>
+                              <span>Plan Level: {plan.tier ?? 0} ({['Free', 'Basic', 'Pro', 'Enterprise'][plan.tier ?? 0] || 'Custom'} templates & below)</span>
                             </li>
                           </ul>
                         </div>
@@ -1025,7 +1073,7 @@ export default function AdminDashboard() {
                       <button
                         onClick={() => {
                           setIsEditingTemplate(false);
-                          setNewTemplateData({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '', preview_image: '', html: '', css: '', version: '1.0.0' });
+                          setNewTemplateData({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, min_plan_tier: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '', preview_image: '', html: '', css: '', version: '1.0.0' });
                           setShowAddTemplateModal(true);
                         }}
                         className="inline-flex items-center gap-1.5 px-4.5 py-2.5 rounded-xl bg-slate-950 hover:bg-brand-blue text-white text-xs font-bold cursor-pointer transition-colors shadow-sm"
@@ -1062,13 +1110,20 @@ export default function AdminDashboard() {
                                   )}
                                 </td>
                                 <td className="p-4">
-                                  {temp.is_premium === 1 ? (
-                                    <span className="inline-flex items-center gap-0.5 text-amber-600 text-[10px] font-black"><Crown className="w-3.5 h-3.5 fill-amber-500 stroke-none" /> PREMIUM</span>
+                                  {templateMinTier(temp) > 0 ? (
+                                    <span className="inline-flex items-center gap-0.5 text-amber-600 text-[10px] font-black"><Crown className="w-3.5 h-3.5 fill-amber-500 stroke-none" /> {requiredPlanLabel(temp).toUpperCase()}{templateMinTier(temp) < 3 ? '+' : ''}</span>
                                   ) : (
                                     <span className="text-slate-500 font-extrabold text-[10px]">FREE</span>
                                   )}
                                 </td>
                                 <td className="p-4 text-center flex items-center justify-center gap-1.5">
+                                  <button
+                                    onClick={() => handlePreviewTemplateClick(temp)}
+                                    className="p-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-500 hover:text-slate-900 cursor-pointer"
+                                    title="Preview Template"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                  </button>
                                   <button
                                     onClick={() => handleEditTemplateClick(temp)}
                                     className="p-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-500 hover:text-slate-900 cursor-pointer"
@@ -1717,20 +1772,21 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between py-2">
+              <div className="flex items-center justify-between gap-4 py-2">
                 <div>
-                  <h5 className="font-extrabold text-slate-900 text-xs">Allow Premium Templates</h5>
-                  <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">Toggles Canva premium template layouts</p>
+                  <h5 className="font-extrabold text-slate-900 text-xs">Plan Level</h5>
+                  <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">Unlocks templates that require this level or lower</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setEditPlanData({ ...editPlanData, premium_templates: editPlanData.premium_templates === 1 ? 0 : 1 })}
-                  className={`w-11 h-6 rounded-full transition-colors flex items-center p-0.5 cursor-pointer ${
-                    editPlanData.premium_templates === 1 ? 'bg-slate-950 justify-end' : 'bg-slate-200 justify-start'
-                  }`}
+                <select
+                  value={editPlanData.tier ?? 0}
+                  onChange={(e) => setEditPlanData({ ...editPlanData, tier: Number(e.target.value) })}
+                  className="text-xs px-3 py-2 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold cursor-pointer"
                 >
-                  <span className="w-5 h-5 bg-white rounded-full shadow-md"></span>
-                </button>
+                  <option value={0}>0 - Free templates</option>
+                  <option value={1}>1 - Basic templates</option>
+                  <option value={2}>2 - Pro templates</option>
+                  <option value={3}>3 - Enterprise templates</option>
+                </select>
               </div>
 
               <div className="flex justify-end gap-2.5 pt-4">
@@ -1756,7 +1812,7 @@ export default function AdminDashboard() {
       {/* 4. Add Template modal */}
       {showAddTemplateModal && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl text-left border border-slate-200 animate-fadeIn max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-6xl w-full shadow-2xl text-left border border-slate-200 animate-fadeIn max-h-[92vh] overflow-y-auto">
             <div className="flex justify-between items-center mb-6">
               <h3 className="text-base font-black text-slate-950">{isEditingTemplate ? 'Edit Template Details' : 'Add Dynamic Template'}</h3>
               <button onClick={() => setShowAddTemplateModal(false)} className="p-1 rounded-full hover:bg-slate-50 text-slate-400 hover:text-slate-950 cursor-pointer">
@@ -1764,6 +1820,7 @@ export default function AdminDashboard() {
               </button>
             </div>
 
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] gap-8 items-start">
             <form onSubmit={handleAddTemplateSubmit} className="space-y-4 font-bold text-xs text-slate-700">
               <div className="grid grid-cols-2 gap-4">
                 <div>
@@ -2052,20 +2109,21 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between py-2">
+              <div className="flex items-center justify-between gap-4 py-2">
                 <div>
-                  <h5 className="font-extrabold text-slate-900 text-xs">Premium Template Access</h5>
-                  <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">Toggles locked subscription check</p>
+                  <h5 className="font-extrabold text-slate-900 text-xs">Who can use this template</h5>
+                  <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">Minimum subscription plan required</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setNewTemplateData({ ...newTemplateData, is_premium: newTemplateData.is_premium === 1 ? 0 : 1 })}
-                  className={`w-11 h-6 rounded-full transition-colors flex items-center p-0.5 cursor-pointer ${
-                    newTemplateData.is_premium === 1 ? 'bg-slate-950 justify-end' : 'bg-slate-200 justify-start'
-                  }`}
+                <select
+                  value={newTemplateData.min_plan_tier ?? 0}
+                  onChange={(e) => {
+                    const tier = Number(e.target.value);
+                    setNewTemplateData({ ...newTemplateData, min_plan_tier: tier, is_premium: tier > 0 ? 1 : 0 });
+                  }}
+                  className="text-xs px-3 py-2 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold cursor-pointer"
                 >
-                  <span className="w-5 h-5 bg-white rounded-full shadow-md"></span>
-                </button>
+                  {PLAN_TIER_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
               </div>
 
               <div className="flex justify-end gap-2.5 pt-4">
@@ -2084,6 +2142,42 @@ export default function AdminDashboard() {
                 </button>
               </div>
             </form>
+
+            <div className="lg:sticky lg:top-0">
+              <TemplatePreviewFrame
+                html={newTemplateData.html}
+                css={newTemplateData.css}
+                docType={newTemplateData.type}
+                title={newTemplateData.name || 'New template'}
+              />
+            </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Template preview modal (from the templates list) */}
+      {previewTemplate && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setPreviewTemplate(null)}>
+          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-3xl w-full shadow-2xl text-left border border-slate-200 animate-fadeIn max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between items-center mb-5">
+              <h3 className="text-base font-black text-slate-950">
+                {previewTemplate.name}
+                {previewTemplate.version && <span className="ml-2 text-[10px] font-bold text-slate-400">v{previewTemplate.version}</span>}
+              </h3>
+              <button onClick={() => setPreviewTemplate(null)} className="p-1 rounded-full hover:bg-slate-50 text-slate-400 hover:text-slate-950 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {previewTemplate.loading ? (
+              <p className="text-xs text-slate-500 font-semibold py-16 text-center">Loading preview…</p>
+            ) : previewTemplate.error ? (
+              <p className="text-xs text-rose-600 font-semibold py-16 text-center">Could not load this template. Please try again.</p>
+            ) : previewTemplate.builtIn ? (
+              <BuiltInTemplatePreview templateId={previewTemplate.id} docType={previewTemplate.type} title={previewTemplate.name} />
+            ) : (
+              <TemplatePreviewFrame html={previewTemplate.html} css={previewTemplate.css} docType={previewTemplate.type} title={previewTemplate.name} />
+            )}
           </div>
         </div>
       )}
@@ -2144,6 +2238,29 @@ export default function AdminDashboard() {
                   onChange={(e) => setNewCouponData({ ...newCouponData, expiry_date: e.target.value })}
                   className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 items-end">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Max Total Uses</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={newCouponData.max_uses}
+                    onChange={(e) => setNewCouponData({ ...newCouponData, max_uses: e.target.value })}
+                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold text-center"
+                    placeholder="Unlimited"
+                  />
+                </div>
+                <label className="flex items-center gap-2 py-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newCouponData.once_per_user === 1}
+                    onChange={(e) => setNewCouponData({ ...newCouponData, once_per_user: e.target.checked ? 1 : 0 })}
+                    className="w-4 h-4 accent-slate-950"
+                  />
+                  <span className="text-[11px] font-bold text-slate-600">Once per user</span>
+                </label>
               </div>
 
               <div className="flex justify-end gap-2.5 pt-4">

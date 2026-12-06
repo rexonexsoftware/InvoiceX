@@ -1,0 +1,87 @@
+<div class="ixq">
+  <header class="ixq-head">
+    <div class="ixq-brand">
+      {% if company.logo %}<img class="ixq-logo" src="{{ company.logo }}" alt="logo">{% endif %}
+      <div>
+        <h2>{{ company.name }}</h2>
+        <p class="ixq-dim ixq-pre">{{ company.address }}</p>
+        <p class="ixq-dim">{{ company.phone }} &middot; {{ company.email }}</p>
+        {% if gst_enabled %}<p class="ixq-dim">GSTIN: {{ company.gstNumber }}</p>{% endif %}
+      </div>
+    </div>
+    <div class="ixq-title">
+      <h1>{{ doc_title }}</h1>
+      <table class="ixq-meta">
+        <tr><td>Quote No.</td><td>{{ invoice_number }}</td></tr>
+        <tr><td>Date</td><td>{{ invoice_date }}</td></tr>
+        <tr><td>Valid until</td><td class="ixq-hl">{{ valid_until }}</td></tr>
+      </table>
+    </div>
+  </header>
+
+  <section class="ixq-to">
+    <div>
+      <p class="ixq-label">Quotation for</p>
+      <p class="ixq-name">{{ client.name }}</p>
+      {% if client.companyName %}<p>{{ client.companyName }}</p>{% endif %}
+      <p class="ixq-dim ixq-pre">{{ client.address }}</p>
+    </div>
+    <div>
+      <p class="ixq-label">Contact</p>
+      <p class="ixq-dim">{{ client.phone }}</p>
+      <p class="ixq-dim">{{ client.email }}</p>
+      {% if client.gstNumber %}<p class="ixq-dim">GSTIN: {{ client.gstNumber }}</p>{% endif %}
+    </div>
+    <div>
+      <p class="ixq-label">Place of supply</p>
+      <p class="ixq-dim">{{ place_of_supply }}</p>
+    </div>
+  </section>
+
+  <table class="ixq-table">
+    <thead><tr><th>#</th><th class="ixq-l">Item</th><th>HSN/SAC</th><th>Qty</th><th class="ixq-r">Rate</th><th>GST</th><th class="ixq-r">Amount</th></tr></thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td>{{ item.index_1 }}</td>
+        <td class="ixq-l"><b>{{ item.name }}</b>{% if item.description %}<br><span class="ixq-dim ixq-small">{{ item.description }}</span>{% endif %}</td>
+        <td>{{ item.hsn }}</td>
+        <td>{{ item.quantity }}</td>
+        <td class="ixq-r">{{ item.price }}</td>
+        <td>{{ item.tax }}</td>
+        <td class="ixq-r"><b>{{ item.amount }}</b></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <section class="ixq-bottom">
+    <div class="ixq-left">
+      <p class="ixq-label">Amount in words</p>
+      <p class="ixq-words">{{ amount_in_words }}</p>
+      {% if terms %}<p class="ixq-label ixq-mt">Terms &amp; conditions</p><p class="ixq-dim ixq-pre">{{ terms }}</p>{% endif %}
+      {% if notes %}<p class="ixq-label ixq-mt">Notes</p><p class="ixq-dim ixq-pre">{{ notes }}</p>{% endif %}
+    </div>
+    <div class="ixq-totals">
+      <div class="ixq-row"><span>Subtotal</span><span>{{ subtotal }}</span></div>
+      {% if has_discount %}<div class="ixq-row"><span>Discount</span><span>&minus; {{ discount }}</span></div>{% endif %}
+      {% if show_cgst_sgst %}<div class="ixq-row"><span>CGST</span><span>{{ cgst }}</span></div><div class="ixq-row"><span>SGST</span><span>{{ sgst }}</span></div>{% endif %}
+      {% if show_igst %}<div class="ixq-row"><span>IGST</span><span>{{ igst }}</span></div>{% endif %}
+      {% if has_shipping %}<div class="ixq-row"><span>Shipping</span><span>{{ shipping }}</span></div>{% endif %}
+      {% if has_round_off %}<div class="ixq-row"><span>Round off</span><span>{{ round_off }}</span></div>{% endif %}
+      <div class="ixq-grand"><span>Total</span><span>{{ grand_total }}</span></div>
+    </div>
+  </section>
+
+  <section class="ixq-accept">
+    <div>
+      <p class="ixq-sig">{{ signature }}</p>
+      <p class="ixq-line">Authorised signatory, {{ company.name }}</p>
+    </div>
+    <div>
+      <p class="ixq-sig">&nbsp;</p>
+      <p class="ixq-line">Accepted by (client signature &amp; date)</p>
+    </div>
+  </section>
+  <p class="ixq-foot">We look forward to working with you &middot; {{ company.website }}</p>
+</div>

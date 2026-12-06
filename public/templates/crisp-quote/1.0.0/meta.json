@@ -1,0 +1,10 @@
+{
+  "name": "Crisp Quote",
+  "type": "Quotation",
+  "tag": "Quick quote",
+  "min_plan_tier": 0,
+  "description": "Clean everyday quotation with validity date, GST breakdown and acceptance signatures.",
+  "id": "crisp-quote",
+  "version": "1.0.0",
+  "changelog": "Initial release"
+}

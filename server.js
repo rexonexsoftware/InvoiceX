@@ -5,23 +5,67 @@ import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { initDB, getPool } from './db.js';
 import Razorpay from 'razorpay';
 
 dotenv.config();
 
-const razorpayInstance = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_eL1x1a9XmN3o0S',
-  key_secret: process.env.RAZORPAY_KEY_SECRET || 'dummy_secret',
-});
+const IS_PROD = process.env.NODE_ENV === 'production';
+const PORT = process.env.PORT || 5000;
+
+// ---------- Secrets (no hardcoded fallbacks) ----------
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET || JWT_SECRET.length < 16) {
+  console.error('FATAL: JWT_SECRET must be set in .env (at least 16 characters).');
+  process.exit(1);
+}
+
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID;
+
+// ---------- Payments ----------
+// PAYMENT_MODE=razorpay (default): real Razorpay API (use rzp_test_ keys for sandbox, rzp_live_ for production)
+// PAYMENT_MODE=mock: no gateway at all, for offline local development only. Refused in production.
+const PAYMENT_MODE = (process.env.PAYMENT_MODE || 'razorpay').toLowerCase();
+if (!['razorpay', 'mock'].includes(PAYMENT_MODE)) {
+  console.error(`FATAL: PAYMENT_MODE must be "razorpay" or "mock" (got "${PAYMENT_MODE}").`);
+  process.exit(1);
+}
+if (PAYMENT_MODE === 'mock' && IS_PROD) {
+  console.error('FATAL: PAYMENT_MODE=mock is not allowed when NODE_ENV=production.');
+  process.exit(1);
+}
+const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID;
+const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET;
+const RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET;
+const razorpayInstance = (RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET)
+  ? new Razorpay({ key_id: RAZORPAY_KEY_ID, key_secret: RAZORPAY_KEY_SECRET })
+  : null;
+if (PAYMENT_MODE === 'razorpay' && !razorpayInstance) {
+  console.warn('WARNING: RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET missing - plan purchases will be unavailable.');
+}
 
 const app = express();
-const PORT = process.env.PORT || 5000;
-const JWT_SECRET = process.env.JWT_SECRET || 'invoicex_jwt_secret_key_123!';
 
-app.use(cors());
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+// ---------- CORS: only our own frontend(s) ----------
+const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173')
+  .split(',').map(o => o.trim()).filter(Boolean);
+app.use(cors({
+  origin(origin, cb) {
+    // Same-origin / server-to-server requests (e.g. Razorpay webhooks) carry no Origin header
+    if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
+    return cb(null, false);
+  }
+}));
+
+// Keep the raw body for webhook signature verification
+app.use(express.json({
+  limit: '15mb',
+  verify: (req, res, buf) => {
+    if (req.originalUrl.startsWith('/api/webhooks/')) req.rawBody = buf;
+  }
+}));
+app.use(express.urlencoded({ limit: '15mb', extended: true }));
 app.use('/public', express.static('public'));
 
 // Request logging middleware
@@ -30,7 +74,46 @@ app.use((req, res, next) => {
   next();
 });
 
-// Middleware to authenticate JWT tokens
+// ---------- Simple in-memory rate limiter for auth endpoints ----------
+const authAttempts = new Map(); // key -> { count, resetAt }
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_ATTEMPTS = 10;
+
+function clientIp(req) {
+  return req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
+}
+
+function authRateLimit(req, res, next) {
+  const key = `${clientIp(req)}|${String(req.body?.email || '').toLowerCase()}|${req.path}`;
+  const now = Date.now();
+  const entry = authAttempts.get(key);
+  if (entry && entry.resetAt > now && entry.count >= AUTH_MAX_ATTEMPTS) {
+    const mins = Math.ceil((entry.resetAt - now) / 60000);
+    return res.status(429).json({ error: `Too many attempts. Please try again in ${mins} minute(s).` });
+  }
+  // Count only failed attempts
+  res.on('finish', () => {
+    if (res.statusCode < 400) {
+      authAttempts.delete(key);
+      return;
+    }
+    const cur = authAttempts.get(key);
+    if (!cur || cur.resetAt <= Date.now()) {
+      authAttempts.set(key, { count: 1, resetAt: Date.now() + AUTH_WINDOW_MS });
+    } else {
+      cur.count += 1;
+    }
+  });
+  next();
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of authAttempts) if (v.resetAt <= now) authAttempts.delete(k);
+}, AUTH_WINDOW_MS).unref();
+
+// Middleware to authenticate JWT tokens.
+// The token only proves identity; role and status are re-read from the DB on every
+// request so deactivation and role changes take effect immediately.
 function authenticateToken(req, res, next) {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
@@ -39,13 +122,134 @@ function authenticateToken(req, res, next) {
     return res.status(401).json({ error: 'No authorization token provided' });
   }
 
-  jwt.verify(token, JWT_SECRET, (err, decoded) => {
-    if (err) {
+  jwt.verify(token, JWT_SECRET, async (err, decoded) => {
+    if (err || !decoded?.id) {
       return res.status(403).json({ error: 'Session expired or invalid token' });
     }
-    req.user = decoded; // { id, name, email }
-    next();
+    try {
+      const [rows] = await getPool().query(
+        'SELECT id, name, email, role, status FROM users WHERE id = ?',
+        [decoded.id]
+      );
+      if (rows.length === 0) {
+        return res.status(401).json({ error: 'Account no longer exists.' });
+      }
+      if (rows[0].status !== 'active') {
+        return res.status(403).json({ error: 'Your account has been deactivated. Please contact support.' });
+      }
+      req.user = rows[0]; // { id, name, email, role, status }
+      next();
+    } catch (dbErr) {
+      console.error('Auth lookup failed:', dbErr);
+      res.status(500).json({ error: 'Internal server error.' });
+    }
   });
+}
+
+// ---------- Plans & template access ----------
+const TIER_BY_KEY = { free: 0, basic: 1, pro: 2, enterprise: 3 };
+
+function planTier(plan) {
+  if (plan && plan.tier !== undefined && plan.tier !== null) return Number(plan.tier);
+  return TIER_BY_KEY[plan?.key_name] ?? 0;
+}
+
+function templateMinTier(template) {
+  if (template && template.min_plan_tier !== undefined && template.min_plan_tier !== null) {
+    return Number(template.min_plan_tier);
+  }
+  return template?.is_premium ? 2 : 0;
+}
+
+async function getFreePlan(conn = getPool()) {
+  const [rows] = await conn.query("SELECT * FROM subscription_plans WHERE key_name = 'free'");
+  return rows[0] || null;
+}
+
+// Returns the plan the user is actually entitled to right now.
+// Paid plans whose ends_at has passed are downgraded to Free here (lazy expiry).
+async function getEffectiveSubscription(userId) {
+  const pool = getPool();
+  const [rows] = await pool.query(
+    `SELECT sp.*, us.status AS subscription_status, us.starts_at, us.ends_at
+       FROM user_subscriptions us
+       JOIN subscription_plans sp ON us.plan_id = sp.id
+      WHERE us.user_id = ?`,
+    [userId]
+  );
+  const freePlan = await getFreePlan(pool);
+  const asFree = (extra = {}) => freePlan
+    ? { ...freePlan, subscription_status: 'active', starts_at: null, ends_at: null, ...extra }
+    : null;
+
+  if (rows.length === 0) return asFree();
+  const sub = rows[0];
+
+  const expired = sub.ends_at && new Date(sub.ends_at).getTime() < Date.now() && sub.key_name !== 'free';
+  if (expired && freePlan) {
+    await pool.query(
+      `UPDATE user_subscriptions SET plan_id = ?, status = 'active', starts_at = CURRENT_TIMESTAMP, ends_at = NULL
+        WHERE user_id = ?`,
+      [freePlan.id, userId]
+    );
+    return asFree({ expired_plan: sub.name });
+  }
+  if (sub.subscription_status !== 'active') return asFree();
+  return sub;
+}
+
+// Throws { status, message } if the user's plan does not cover this template.
+async function assertTemplateAccess(user, templateId) {
+  if (!templateId) {
+    throw { status: 400, message: 'templateId is required.' };
+  }
+  if (user.role === 'superadmin') return;
+  const [rows] = await getPool().query('SELECT id, name, is_premium, min_plan_tier FROM templates WHERE id = ?', [templateId]);
+  if (rows.length === 0) {
+    throw { status: 400, message: 'Unknown template.' };
+  }
+  const plan = await getEffectiveSubscription(user.id);
+  if (planTier(plan) < templateMinTier(rows[0])) {
+    throw { status: 403, message: `The "${rows[0].name}" template is not included in your current plan (${plan?.name || "Free"}). Please upgrade to use it.` };
+  }
+}
+
+// A document's type follows its template, so a converted quotation needs an invoice template.
+// Each quotation design has a matching invoice design; if the user's plan doesn't include it,
+// fall back to a free invoice template.
+// Coded (React) layouts. The app always draws these itself, so an upload must not reuse their ids.
+const BUILT_IN_TEMPLATE_IDS = new Set([
+  'modern-blue', 'corporate', 'elegant', 'minimal', 'gst-invoice', 'premium-invoice',
+  'cyberpunk-dark', 'swiss-modern', 'luxury-gold', 'split-sidebar', 'glassmorphism', 'retro-kraft',
+  'prof-quote', 'business-proposal', 'service-quote', 'gst-quotation',
+]);
+
+const QUOTE_TO_INVOICE_TEMPLATE = {
+  'gst-quotation': 'gst-invoice',
+  'crisp-quote': 'aurora-modern',
+  'prof-quote': 'corporate',
+  'service-quote': 'modern-blue',
+  'proposal-elite': 'monarch-premium',
+  'business-proposal': 'premium-invoice',
+};
+
+async function pickInvoiceTemplateFor(user, quotationTemplateId, gstEnabled) {
+  const candidates = [QUOTE_TO_INVOICE_TEMPLATE[quotationTemplateId], gstEnabled ? 'gst-invoice' : 'minimal', 'gst-invoice', 'minimal'].filter(Boolean);
+  for (const id of candidates) {
+    const [rows] = await getPool().query('SELECT id, type FROM templates WHERE id = ?', [id]);
+    if (rows.length === 0 || String(rows[0].type).toLowerCase() !== 'invoice') continue;
+    try {
+      await assertTemplateAccess(user, id);
+      return id;
+    } catch { /* not in plan, try the next one */ }
+  }
+  return 'minimal';
+}
+
+function sendAccessError(res, err) {
+  if (err && err.status) return res.status(err.status).json({ error: err.message, code: 'PLAN_UPGRADE_REQUIRED' });
+  console.error('Access check failed:', err);
+  return res.status(500).json({ error: 'Internal server error.' });
 }
 
 // Indian GST and Document calculations engine
@@ -195,7 +399,7 @@ app.get('/api/health', (req, res) => {
 });
 
 // User Registration API
-app.post('/api/register', async (req, res) => {
+app.post('/api/register', authRateLimit, async (req, res) => {
   const { name, email, password } = req.body;
 
   if (!email || !password) {
@@ -260,7 +464,7 @@ app.post('/api/register', async (req, res) => {
 });
 
 // User Login API
-app.post('/api/login', async (req, res) => {
+app.post('/api/login', authRateLimit, async (req, res) => {
   const { email, password } = req.body;
 
   if (!email || !password) {
@@ -311,7 +515,7 @@ app.post('/api/login', async (req, res) => {
 });
 
 // Google Login/Signup Unified API
-app.post('/api/login-google', async (req, res) => {
+app.post('/api/login-google', authRateLimit, async (req, res) => {
   const { credential } = req.body;
   
   if (!credential) {
@@ -321,10 +525,10 @@ app.post('/api/login-google', async (req, res) => {
   const pool = getPool();
 
   try {
-    // Decode the Google ID Token (JWT) to extract email and name
-    const decoded = jwt.decode(credential);
-    if (!decoded || !decoded.email) {
-      return res.status(400).json({ error: 'Invalid Google credential token.' });
+    // Verify the Google ID token with Google (signature, audience, expiry)
+    const decoded = await verifyGoogleIdToken(credential);
+    if (!decoded) {
+      return res.status(401).json({ error: 'Invalid or expired Google credential.' });
     }
 
     const email = decoded.email;
@@ -335,12 +539,13 @@ app.post('/api/login-google', async (req, res) => {
     let user;
 
     if (users.length === 0) {
-      // Auto-register google user
+      // Auto-register google user with an unguessable random password
+      // (they sign in through Google; email/password login stays unusable until they reset it)
       const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash('googlepassword', salt);
+      const hashedPassword = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), salt);
 
       const [result] = await pool.query(
-        'INSERT INTO users (name, email, password) VALUES (?, ?, ?)',
+        'INSERT INTO users (name, email, password, password_set) VALUES (?, ?, ?, 0)',
         [name, email, hashedPassword]
       );
 
@@ -389,52 +594,307 @@ app.post('/api/login-google', async (req, res) => {
   }
 });
 
+// Verifies a Google Sign-In ID token using Google's tokeninfo endpoint.
+// Returns the token payload, or null if it is not a valid token for our client ID.
+async function verifyGoogleIdToken(idToken) {
+  if (!GOOGLE_CLIENT_ID) {
+    console.error('GOOGLE_CLIENT_ID / VITE_GOOGLE_CLIENT_ID is not configured; rejecting Google login.');
+    return null;
+  }
+  try {
+    const resp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+    if (!resp.ok) return null;
+    const payload = await resp.json();
+    const validIssuer = payload.iss === 'accounts.google.com' || payload.iss === 'https://accounts.google.com';
+    const notExpired = Number(payload.exp) * 1000 > Date.now();
+    const emailVerified = payload.email_verified === true || payload.email_verified === 'true';
+    if (payload.aud !== GOOGLE_CLIENT_ID || !validIssuer || !notExpired || !emailVerified || !payload.email) {
+      return null;
+    }
+    return payload;
+  } catch (err) {
+    console.error('Google token verification error:', err.message);
+    return null;
+  }
+}
+
 // Dummy logout endpoint
 app.post('/api/logout', (req, res) => {
   res.json({ success: true, message: 'Logged out successfully' });
 });
 
 // Get Company Profile
-app.get('/api/profile', authenticateToken, async (req, res) => {
+// ---------- Company profile, document defaults and numbering ----------
+
+// Defaults every new document starts with (a customer can change these on the Account page)
+const DOC_DEFAULTS = {
+  notes: 'Thank you for your business!',
+  terms: '',
+  taxPercentage: 18,
+  gstEnabled: true,
+  paymentTerms: 'net-30',
+  currency: '₹',
+  dueDays: 30,
+  validityDays: 15,
+};
+const PAYMENT_TERM_KEYS = ['due-on-receipt', 'net-15', 'net-30', 'net-45', 'net-60'];
+const CURRENCIES = ['₹', '$', '€', '£', 'AED', 'SGD'];
+const PREFIX_RE = /^[A-Za-z0-9/_ -]{0,20}$/;
+const LOGO_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const MAX_LOGO_CHARS = 700 * 1024; // ~500 KB image
+
+const clampInt = (v, min, max, fallback) => {
+  const n = Number.parseInt(v, 10);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+
+function parseDocDefaults(raw) {
+  let d = raw;
+  if (typeof d === 'string') { try { d = JSON.parse(d); } catch { d = null; } }
+  return { ...DOC_DEFAULTS, ...(d && typeof d === 'object' ? d : {}) };
+}
+
+// Validates defaults sent by the client; unknown keys are dropped
+function validateDocDefaults(input) {
+  if (!input || typeof input !== 'object') throw { status: 400, message: 'Invalid document defaults.' };
+  const out = {
+    notes: String(input.notes ?? '').slice(0, 2000),
+    terms: String(input.terms ?? '').slice(0, 4000),
+    taxPercentage: Math.min(100, Math.max(0, Number(input.taxPercentage) || 0)),
+    gstEnabled: !!input.gstEnabled,
+    paymentTerms: PAYMENT_TERM_KEYS.includes(input.paymentTerms) ? input.paymentTerms : DOC_DEFAULTS.paymentTerms,
+    currency: CURRENCIES.includes(input.currency) ? input.currency : DOC_DEFAULTS.currency,
+    dueDays: clampInt(input.dueDays, 0, 365, DOC_DEFAULTS.dueDays),
+    validityDays: clampInt(input.validityDays, 1, 365, DOC_DEFAULTS.validityDays),
+  };
+  return out;
+}
+
+function formatDocNumber(prefix, n) {
+  return `${prefix || ''}${String(n).padStart(4, '0')}`;
+}
+
+async function getProfileRow(userId) {
   const pool = getPool();
+  let [rows] = await pool.query('SELECT * FROM company_profiles WHERE user_id = ?', [userId]);
+  if (rows.length === 0) {
+    await pool.query(
+      'INSERT IGNORE INTO company_profiles (user_id, name, email) SELECT id, name, email FROM users WHERE id = ?',
+      [userId]
+    );
+    [rows] = await pool.query('SELECT * FROM company_profiles WHERE user_id = ?', [userId]);
+  }
+  return rows[0] || null;
+}
+
+function profileToJson(p) {
+  return {
+    name: p?.name || '',
+    gstNumber: p?.gstNumber || '',
+    state: p?.state || '',
+    address: p?.address || '',
+    phone: p?.phone || '',
+    email: p?.email || '',
+    website: p?.website || '',
+    bankDetails: p?.bankDetails || '',
+    logo: p?.logo || '',
+    signature: p?.signature || '',
+    defaults: parseDocDefaults(p?.doc_defaults),
+    invoicePrefix: p?.invoice_prefix ?? 'INV-',
+    quotationPrefix: p?.quotation_prefix ?? 'QT-',
+    nextInvoiceNumber: p?.next_invoice_number || 1,
+    nextQuotationNumber: p?.next_quotation_number || 1,
+  };
+}
+
+// After a document is saved: if it used the suggested next number, move the counter on.
+async function advanceNumberIfUsed(userId, docType, number) {
+  const p = await getProfileRow(userId);
+  if (!p) return;
+  const isQuote = docType === 'quotation';
+  const prefix = isQuote ? p.quotation_prefix : p.invoice_prefix;
+  const next = isQuote ? p.next_quotation_number : p.next_invoice_number;
+  if (String(number).trim() !== formatDocNumber(prefix, next)) return;
+  const col = isQuote ? 'next_quotation_number' : 'next_invoice_number';
+  // Only advances if nobody else advanced it meanwhile
+  await getPool().query(`UPDATE company_profiles SET ${col} = ${col} + 1 WHERE user_id = ? AND ${col} = ?`, [userId, next]);
+}
+
+// Takes the next number right away (used where the server creates the document itself)
+async function takeNextNumber(userId, docType) {
+  const p = await getProfileRow(userId);
+  const isQuote = docType === 'quotation';
+  const col = isQuote ? 'next_quotation_number' : 'next_invoice_number';
+  const next = (isQuote ? p?.next_quotation_number : p?.next_invoice_number) || 1;
+  await getPool().query(`UPDATE company_profiles SET ${col} = ${col} + 1 WHERE user_id = ?`, [userId]);
+  return formatDocNumber(isQuote ? p?.quotation_prefix : p?.invoice_prefix, next);
+}
+
+app.get('/api/profile', authenticateToken, async (req, res) => {
   try {
-    const [profiles] = await pool.query('SELECT * FROM company_profiles WHERE user_id = ?', [req.user.id]);
-    if (profiles.length === 0) {
-      return res.json({
-        name: '', gstNumber: '', state: '', address: '', phone: '', email: req.user.email, website: '', bankDetails: ''
-      });
-    }
-    res.json(profiles[0]);
+    res.json(profileToJson(await getProfileRow(req.user.id)));
   } catch (err) {
     console.error('Error fetching profile:', err);
     res.status(500).json({ error: 'Internal server error fetching company profile.' });
   }
 });
 
-// Update/Save Company Profile
+// Save the company profile. Only the fields that are sent are changed.
 app.post('/api/profile', authenticateToken, async (req, res) => {
-  const { name, gstNumber, state, address, phone, email, website, bankDetails } = req.body;
-  const pool = getPool();
+  const b = req.body || {};
+  const sets = [];
+  const vals = [];
+  const set = (col, val) => { sets.push(`${col} = ?`); vals.push(val); };
 
   try {
-    await pool.query(`
-      INSERT INTO company_profiles (user_id, name, gstNumber, state, address, phone, email, website, bankDetails)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE
-        name = VALUES(name),
-        gstNumber = VALUES(gstNumber),
-        state = VALUES(state),
-        address = VALUES(address),
-        phone = VALUES(phone),
-        email = VALUES(email),
-        website = VALUES(website),
-        bankDetails = VALUES(bankDetails)
-    `, [req.user.id, name, gstNumber, state, address, phone, email, website, bankDetails]);
+    const text = { name: 255, gstNumber: 100, state: 100, address: 2000, phone: 50, email: 255, website: 255, bankDetails: 2000 };
+    for (const [key, max] of Object.entries(text)) {
+      if (b[key] !== undefined) set(key, String(b[key] ?? '').slice(0, max));
+    }
+    if (b.logo !== undefined) {
+      const logo = String(b.logo || '');
+      if (logo && (!LOGO_RE.test(logo) || logo.length > MAX_LOGO_CHARS)) {
+        return res.status(400).json({ error: 'Logo must be a PNG, JPG, WEBP or GIF image under 500 KB.' });
+      }
+      set('logo', logo || null);
+    }
+    if (b.signature !== undefined) set('signature', String(b.signature ?? '').slice(0, 255));
+    if (b.defaults !== undefined) set('doc_defaults', JSON.stringify(validateDocDefaults(b.defaults)));
+    for (const [key, col] of [['invoicePrefix', 'invoice_prefix'], ['quotationPrefix', 'quotation_prefix']]) {
+      if (b[key] === undefined) continue;
+      if (!PREFIX_RE.test(String(b[key]))) {
+        return res.status(400).json({ error: 'Number prefixes may only use letters, numbers, space, "-", "/" and "_" (max 20).' });
+      }
+      set(col, String(b[key]));
+    }
+    for (const [key, col] of [['nextInvoiceNumber', 'next_invoice_number'], ['nextQuotationNumber', 'next_quotation_number']]) {
+      if (b[key] === undefined) continue;
+      set(col, clampInt(b[key], 1, 999999999, 1));
+    }
 
-    res.json({ success: true, message: 'Company profile saved successfully.' });
+    await getProfileRow(req.user.id); // make sure the row exists
+    if (sets.length > 0) {
+      await getPool().query(`UPDATE company_profiles SET ${sets.join(', ')} WHERE user_id = ?`, [...vals, req.user.id]);
+    }
+    res.json({ success: true, message: 'Company profile saved successfully.', profile: profileToJson(await getProfileRow(req.user.id)) });
   } catch (err) {
+    if (err && err.status) return res.status(err.status).json({ error: err.message });
     console.error('Error saving profile:', err);
     res.status(500).json({ error: 'Internal server error saving company profile.' });
+  }
+});
+
+// The number the next invoice/quotation will get
+app.get('/api/account/next-number', authenticateToken, async (req, res) => {
+  try {
+    const p = profileToJson(await getProfileRow(req.user.id));
+    const isQuote = req.query.type === 'quotation';
+    res.json({
+      number: isQuote ? formatDocNumber(p.quotationPrefix, p.nextQuotationNumber) : formatDocNumber(p.invoicePrefix, p.nextInvoiceNumber),
+    });
+  } catch (err) {
+    console.error('Next number error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
+// ---------- Customer account: plan, usage, profile, password, billing ----------
+
+app.get('/api/account', authenticateToken, async (req, res) => {
+  const pool = getPool();
+  try {
+    const [[u]] = await pool.query('SELECT id, name, email, role, status, password_set, created_at FROM users WHERE id = ?', [req.user.id]);
+    const plan = await getEffectiveSubscription(req.user.id);
+    const [[dl]] = await pool.query(
+      'SELECT COUNT(*) AS c FROM download_logs WHERE user_id = ? AND downloaded_at > DATE_SUB(NOW(), INTERVAL 30 DAY)', [req.user.id]
+    );
+    const [[docs]] = await pool.query(
+      `SELECT COUNT(*) AS total, SUM(type = 'invoice') AS invoices, SUM(type = 'quotation') AS quotations
+         FROM documents WHERE user_id = ?`, [req.user.id]
+    );
+    const [[drafts]] = await pool.query('SELECT COUNT(*) AS c FROM drafts WHERE user_id = ?', [req.user.id]);
+    const [tpls] = await pool.query('SELECT id, is_premium, min_plan_tier FROM templates');
+    const tier = planTier(plan);
+    const included = req.user.role === 'superadmin' ? tpls.length : tpls.filter(t => templateMinTier(t) <= tier).length;
+
+    const endsAt = plan?.ends_at ? new Date(plan.ends_at) : null;
+    const daysLeft = endsAt ? Math.max(0, Math.ceil((endsAt.getTime() - Date.now()) / 86400000)) : null;
+    const limit = Number(plan?.download_limit ?? 0);
+
+    res.json({
+      user: { id: u.id, name: u.name, email: u.email, role: u.role, created_at: u.created_at, password_set: !!u.password_set },
+      plan: plan && {
+        id: plan.id, name: plan.name, key_name: plan.key_name, tier, price: Number(plan.price),
+        download_limit: limit, storage_limit_mb: plan.storage_limit_mb,
+        starts_at: plan.starts_at, ends_at: plan.ends_at, days_left: daysLeft,
+        expired_plan: plan.expired_plan || null,
+      },
+      usage: {
+        downloads_30d: Number(dl.c),
+        downloads_remaining: limit === -1 ? null : Math.max(0, limit - Number(dl.c)),
+        documents: Number(docs.total || 0),
+        invoices: Number(docs.invoices || 0),
+        quotations: Number(docs.quotations || 0),
+        drafts: Number(drafts.c),
+      },
+      templates: { included, total: tpls.length },
+    });
+  } catch (err) {
+    console.error('Account summary error:', err);
+    res.status(500).json({ error: 'Internal server error loading your account.' });
+  }
+});
+
+app.put('/api/account', authenticateToken, async (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (name.length < 2 || name.length > 100) {
+    return res.status(400).json({ error: 'Name must be between 2 and 100 characters.' });
+  }
+  try {
+    await getPool().query('UPDATE users SET name = ? WHERE id = ?', [name, req.user.id]);
+    res.json({ success: true, user: { id: req.user.id, name, email: req.user.email, role: req.user.role, status: req.user.status } });
+  } catch (err) {
+    console.error('Account update error:', err);
+    res.status(500).json({ error: 'Internal server error updating your account.' });
+  }
+});
+
+app.post('/api/account/password', authenticateToken, authRateLimit, async (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128) {
+    return res.status(400).json({ error: 'The new password must be 8 to 128 characters.' });
+  }
+  try {
+    const pool = getPool();
+    const [[u]] = await pool.query('SELECT password, password_set FROM users WHERE id = ?', [req.user.id]);
+    // Google sign-ups have never chosen a password, so they can set one without the old one
+    if (u.password_set) {
+      const ok = typeof currentPassword === 'string' && await bcrypt.compare(currentPassword, u.password);
+      if (!ok) {
+        return res.status(400).json({ error: 'Your current password is incorrect.' });
+      }
+    }
+    const hash = await bcrypt.hash(newPassword, await bcrypt.genSalt(10));
+    await pool.query('UPDATE users SET password = ?, password_set = 1 WHERE id = ?', [hash, req.user.id]);
+    res.json({ success: true, message: 'Password updated.' });
+  } catch (err) {
+    console.error('Password change error:', err);
+    res.status(500).json({ error: 'Internal server error changing password.' });
+  }
+});
+
+app.get('/api/account/payments', authenticateToken, async (req, res) => {
+  try {
+    const [rows] = await getPool().query(
+      `SELECT p.id, p.amount, p.currency, p.gateway, p.transaction_id, p.status, p.created_at, sp.name AS plan_name
+         FROM payments p LEFT JOIN subscription_plans sp ON sp.id = p.plan_id
+        WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`,
+      [req.user.id]
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error('Account payments error:', err);
+    res.status(500).json({ error: 'Internal server error loading payments.' });
   }
 });
 
@@ -472,6 +932,12 @@ app.post('/api/documents', authenticateToken, async (req, res) => {
 
   if (!id || !details || !details.number || !client || !client.name) {
     return res.status(400).json({ error: 'Missing required document fields.' });
+  }
+
+  try {
+    await assertTemplateAccess(req.user, templateId);
+  } catch (err) {
+    return sendAccessError(res, err);
   }
 
   // Authoritative Backend Calculation
@@ -552,6 +1018,8 @@ app.post('/api/documents', authenticateToken, async (req, res) => {
       templateId
     ]);
 
+    await advanceNumberIfUsed(req.user.id, docType, details.number);
+
     res.json({ 
       success: true, 
       message: 'Document saved successfully.',
@@ -591,6 +1059,12 @@ app.post('/api/drafts', authenticateToken, async (req, res) => {
 
   if (!id || !title || !type) {
     return res.status(400).json({ error: 'Missing required draft fields.' });
+  }
+
+  try {
+    await assertTemplateAccess(req.user, templateId);
+  } catch (err) {
+    return sendAccessError(res, err);
   }
 
   const pool = getPool();
@@ -650,8 +1124,15 @@ app.post('/api/documents/convert/:quotationId', authenticateToken, async (req, r
       return res.status(400).json({ error: 'Selected document is not a quotation.' });
     }
 
+    try {
+      await assertTemplateAccess(req.user, quotation.templateId);
+    } catch (err) {
+      return sendAccessError(res, err);
+    }
+
     const quotationData = JSON.parse(quotation.data);
-    const invoiceNumber = `INV-${Date.now().toString().slice(-6)}`;
+    const invoiceTemplateId = await pickInvoiceTemplateFor(req.user, quotation.templateId, !!quotationData.details?.gstEnabled);
+    const invoiceNumber = await takeNextNumber(req.user.id, 'invoice');
     const today = new Date().toISOString().split('T')[0];
     
     const dueDateObj = new Date();
@@ -660,6 +1141,7 @@ app.post('/api/documents/convert/:quotationId', authenticateToken, async (req, r
 
     const invoiceData = {
       ...quotationData,
+      templateId: invoiceTemplateId,
       details: {
         ...quotationData.details,
         docType: 'invoice',
@@ -696,7 +1178,7 @@ app.post('/api/documents/convert/:quotationId', authenticateToken, async (req, r
       `Invoice ${invoiceNumber} (Draft)`,
       'invoice',
       today,
-      quotation.templateId,
+      invoiceTemplateId,
       serializedData
     ]);
 
@@ -778,35 +1260,70 @@ async function logAudit(userId, action, details) {
 // ==========================================
 
 // Get dynamic templates catalog
+// ---------- Template files ----------
+const TEMPLATES_ROOT = path.resolve('public', 'templates');
+const TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+const TEMPLATE_VERSION_RE = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+// Resolve a stored relative path and make sure it stays inside public/templates
+function resolveTemplateFile(relPath) {
+  const abs = path.resolve(relPath);
+  if (!abs.startsWith(TEMPLATES_ROOT + path.sep)) {
+    throw new Error(`Template path escapes templates folder: ${relPath}`);
+  }
+  return abs;
+}
+
+// version = 'latest' returns the template's current version (or the newest one)
+async function getTemplateVersionRow(templateId, version = 'latest') {
+  const pool = getPool();
+  if (version === 'latest') {
+    const [rows] = await pool.query(
+      `SELECT tv.* FROM template_versions tv
+         LEFT JOIN templates t ON t.id = tv.template_id AND t.current_version_id = tv.id
+        WHERE tv.template_id = ?
+        ORDER BY (t.id IS NOT NULL) DESC, tv.id DESC
+        LIMIT 1`,
+      [templateId]
+    );
+    return rows[0] || null;
+  }
+  const [rows] = await pool.query(
+    'SELECT * FROM template_versions WHERE template_id = ? AND version = ?',
+    [templateId, version]
+  );
+  return rows[0] || null;
+}
+
+async function readTemplateFiles(versionRow) {
+  const [html, css] = await Promise.all([
+    fs.promises.readFile(resolveTemplateFile(versionRow.html_path), 'utf8'),
+    fs.promises.readFile(resolveTemplateFile(versionRow.css_path), 'utf8'),
+  ]);
+  return { html, css };
+}
+
 app.get('/api/templates', async (req, res) => {
   const pool = getPool();
   try {
     const [rows] = await pool.query('SELECT * FROM templates ORDER BY is_premium ASC, created_at DESC');
-    
-    // For each template, try to read the latest version files if available
-    const baseDir = path.resolve();
+
+    // HTML is included for every template so locked ones can still show a preview;
+    // actually *using* a template is enforced server-side (documents, drafts, downloads).
     const templatesWithFiles = await Promise.all(rows.map(async (temp) => {
+      const base = { ...temp, min_plan_tier: templateMinTier(temp) };
       try {
-        const [versions] = await pool.query(
-          'SELECT html_path, css_path, version FROM template_versions WHERE template_id = ? ORDER BY id DESC LIMIT 1',
-          [temp.id]
-        );
-        if (versions.length > 0) {
-          const htmlFile = await fs.promises.readFile(path.join(baseDir, versions[0].html_path), 'utf8');
-          const cssFile = await fs.promises.readFile(path.join(baseDir, versions[0].css_path), 'utf8');
-          return {
-            ...temp,
-            html: htmlFile,
-            css: cssFile,
-            version: versions[0].version
-          };
+        const versionRow = await getTemplateVersionRow(temp.id, 'latest');
+        if (versionRow) {
+          const files = await readTemplateFiles(versionRow);
+          return { ...base, ...files, version: versionRow.version };
         }
       } catch (err) {
-        // Safe fallback for built-in or partial templates
+        // Built-in templates have no files; missing files fall back to metadata only
       }
-      return temp;
+      return base;
     }));
-    
+
     res.json(templatesWithFiles);
   } catch (err) {
     console.error('Error fetching templates catalog:', err);
@@ -819,7 +1336,7 @@ app.get('/api/plans', async (req, res) => {
   const pool = getPool();
   try {
     const [rows] = await pool.query('SELECT * FROM subscription_plans ORDER BY price ASC');
-    res.json(rows);
+    res.json(rows.map(p => ({ ...p, tier: planTier(p) })));
   } catch (err) {
     console.error('Error fetching subscription plans:', err);
     res.status(500).json({ error: 'Internal server error fetching plans.' });
@@ -830,15 +1347,8 @@ app.get('/api/plans', async (req, res) => {
 app.get('/api/subscriptions/active', authenticateToken, async (req, res) => {
   const pool = getPool();
   try {
-    const [sub] = await pool.query(
-      `SELECT sp.*, us.status as subscription_status, us.starts_at, us.ends_at
-       FROM user_subscriptions us
-       JOIN subscription_plans sp ON us.plan_id = sp.id
-       WHERE us.user_id = ?`,
-      [req.user.id]
-    );
-
-    if (sub.length === 0) {
+    const plan = await getEffectiveSubscription(req.user.id);
+    if (!plan) {
       return res.status(404).json({ error: 'No active subscription found.' });
     }
 
@@ -850,7 +1360,7 @@ app.get('/api/subscriptions/active', authenticateToken, async (req, res) => {
     );
 
     res.json({
-      plan: sub[0],
+      plan: { ...plan, tier: planTier(plan) },
       usage: {
         downloads: downloads[0].count
       }
@@ -861,31 +1371,39 @@ app.get('/api/subscriptions/active', authenticateToken, async (req, res) => {
   }
 });
 
-// Check download quota and log download
+// Check download quota (and template access) and log download
 app.post('/api/downloads/check-and-log', authenticateToken, async (req, res) => {
   const { documentId, format } = req.body;
-  if (!documentId || !format) {
+  let { templateId } = req.body;
+  if (!documentId || !format || String(format).length > 20) {
     return res.status(400).json({ error: 'documentId and format are required.' });
   }
 
   const pool = getPool();
   try {
-    const [sub] = await pool.query(
-      `SELECT sp.download_limit, sp.key_name
-       FROM user_subscriptions us
-       JOIN subscription_plans sp ON us.plan_id = sp.id
-       WHERE us.user_id = ? AND us.status = 'active'`,
-      [req.user.id]
-    );
+    // Fall back to the saved document/draft's template if the client didn't send one
+    if (!templateId) {
+      const [docRows] = await pool.query(
+        `SELECT templateId FROM documents WHERE id = ? AND user_id = ?
+         UNION ALL
+         SELECT templateId FROM drafts WHERE id = ? AND user_id = ?`,
+        [documentId, req.user.id, documentId, req.user.id]
+      );
+      templateId = docRows[0]?.templateId;
+    }
+    try {
+      await assertTemplateAccess(req.user, templateId);
+    } catch (err) {
+      return sendAccessError(res, err);
+    }
 
-    if (sub.length === 0) {
+    const plan = await getEffectiveSubscription(req.user.id);
+    if (!plan) {
       return res.status(403).json({ error: 'Access denied: No active subscription plan.' });
     }
 
-    const plan = sub[0];
-
-    // Enterprise plan has unlimited downloads (-1)
-    if (plan.download_limit === -1 || plan.key_name === 'enterprise') {
+    // Unlimited downloads (-1) and super admins
+    if (Number(plan.download_limit) === -1 || req.user.role === 'superadmin') {
       await pool.query(
         'INSERT INTO download_logs (user_id, document_id, format) VALUES (?, ?, ?)',
         [req.user.id, documentId, format]
@@ -924,6 +1442,44 @@ app.post('/api/downloads/check-and-log', authenticateToken, async (req, res) => 
   }
 });
 
+// ---------- Coupons ----------
+// Returns a usable coupon for this user or throws { status, message }
+async function resolveCoupon(code, userId) {
+  const pool = getPool();
+  const [coupons] = await pool.query(
+    'SELECT * FROM coupons WHERE code = ? AND is_active = 1 AND (expiry_date IS NULL OR expiry_date >= CURDATE())',
+    [String(code).trim().toUpperCase()]
+  );
+  if (coupons.length === 0) {
+    throw { status: 400, message: 'Invalid or expired coupon code.' };
+  }
+  const coupon = coupons[0];
+  if (coupon.max_uses !== null && coupon.max_uses !== undefined && coupon.used_count >= coupon.max_uses) {
+    throw { status: 400, message: 'This coupon has reached its usage limit.' };
+  }
+  if (coupon.once_per_user) {
+    const [[used]] = await pool.query(
+      "SELECT COUNT(*) AS n FROM payment_orders WHERE user_id = ? AND coupon_code = ? AND status = 'paid'",
+      [userId, coupon.code]
+    );
+    if (used.n > 0) {
+      throw { status: 400, message: 'You have already used this coupon.' };
+    }
+  }
+  return coupon;
+}
+
+function applyCoupon(price, coupon) {
+  if (!coupon) return price;
+  if (coupon.discount_type === 'percent') {
+    return price * (1 - Math.min(100, Number(coupon.discount_value)) / 100);
+  }
+  if (coupon.discount_type === 'flat') {
+    return Math.max(0, price - Number(coupon.discount_value));
+  }
+  return price;
+}
+
 // Validate upgrade coupons
 app.post('/api/subscriptions/validate-coupon', authenticateToken, async (req, res) => {
   const { code } = req.body;
@@ -931,25 +1487,92 @@ app.post('/api/subscriptions/validate-coupon', authenticateToken, async (req, re
     return res.status(400).json({ error: 'Coupon code is required.' });
   }
 
-  const pool = getPool();
   try {
-    const [coupons] = await pool.query(
-      'SELECT * FROM coupons WHERE code = ? AND is_active = 1 AND (expiry_date IS NULL OR expiry_date >= CURDATE())',
-      [code]
-    );
-
-    if (coupons.length === 0) {
-      return res.status(400).json({ error: 'Invalid or expired coupon code.' });
-    }
-
-    res.json({ success: true, coupon: coupons[0] });
+    const coupon = await resolveCoupon(code, req.user.id);
+    res.json({
+      success: true,
+      coupon: { code: coupon.code, discount_type: coupon.discount_type, discount_value: coupon.discount_value }
+    });
   } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
     console.error('Error validating coupon:', err);
     res.status(500).json({ error: 'Internal server error validating coupon.' });
   }
 });
 
-// Create Razorpay order for subscription payments
+// ---------- Payments ----------
+function safeEqualHex(a, b) {
+  const ba = Buffer.from(String(a), 'utf8');
+  const bb = Buffer.from(String(b), 'utf8');
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+
+// Marks an order paid, records the payment and activates/extends the plan - atomically.
+// Idempotent: calling it again for an already-paid order does nothing.
+async function fulfillOrder(orderId, paymentId) {
+  const conn = await getPool().getConnection();
+  try {
+    await conn.beginTransaction();
+    const [orders] = await conn.query('SELECT * FROM payment_orders WHERE order_id = ? FOR UPDATE', [orderId]);
+    if (orders.length === 0) throw { status: 404, message: 'Order not found.' };
+    const order = orders[0];
+    if (order.status === 'paid') {
+      await conn.commit();
+      return { order, alreadyProcessed: true };
+    }
+    if (order.status !== 'created') throw { status: 400, message: `Order is ${order.status}.` };
+
+    await conn.query(
+      `INSERT INTO payments (user_id, plan_id, amount, currency, gateway, transaction_id, order_id, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'successful')`,
+      [order.user_id, order.plan_id, order.amount_paise / 100, order.currency,
+       order.gateway === 'mock' ? 'Mock Payment' : 'Razorpay', paymentId, order.order_id]
+    );
+    await conn.query(
+      "UPDATE payment_orders SET status = 'paid', payment_id = ?, paid_at = CURRENT_TIMESTAMP WHERE id = ?",
+      [paymentId, order.id]
+    );
+    if (order.coupon_code) {
+      await conn.query('UPDATE coupons SET used_count = used_count + 1 WHERE code = ?', [order.coupon_code]);
+    }
+
+    // Renewing the same, still-running plan extends it; anything else starts a fresh month
+    const [subs] = await conn.query(
+      'SELECT plan_id, status, ends_at FROM user_subscriptions WHERE user_id = ? FOR UPDATE',
+      [order.user_id]
+    );
+    const cur = subs[0];
+    const renewing = cur && cur.plan_id === order.plan_id && cur.status === 'active'
+      && cur.ends_at && new Date(cur.ends_at).getTime() > Date.now();
+    if (renewing) {
+      await conn.query(
+        'UPDATE user_subscriptions SET ends_at = DATE_ADD(ends_at, INTERVAL 1 MONTH) WHERE user_id = ?',
+        [order.user_id]
+      );
+    } else {
+      await conn.query(
+        `INSERT INTO user_subscriptions (user_id, plan_id, status, starts_at, ends_at)
+         VALUES (?, ?, 'active', CURRENT_TIMESTAMP, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 1 MONTH))
+         ON DUPLICATE KEY UPDATE plan_id = ?, status = 'active', starts_at = CURRENT_TIMESTAMP,
+           ends_at = DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 1 MONTH)`,
+        [order.user_id, order.plan_id, order.plan_id]
+      );
+    }
+
+    await conn.commit();
+    await logAudit(order.user_id, 'PLAN_PURCHASE',
+      `Order ${order.order_id} paid (${paymentId}) - plan ID ${order.plan_id}, ₹${order.amount_paise / 100}`);
+    return { order, alreadyProcessed: false };
+  } catch (err) {
+    await conn.rollback();
+    if (err.code === 'ER_DUP_ENTRY') throw { status: 409, message: 'This payment has already been used.' };
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+// Step 1: create an order. Price is computed here, never trusted from the client.
 app.post('/api/subscriptions/razorpay-order', authenticateToken, async (req, res) => {
   const { planId, couponCode } = req.body;
   if (!planId) {
@@ -962,54 +1585,65 @@ app.post('/api/subscriptions/razorpay-order', authenticateToken, async (req, res
     if (plans.length === 0) {
       return res.status(400).json({ error: 'Target plan does not exist.' });
     }
-
     const plan = plans[0];
-    let finalAmount = Number(plan.price);
+    if (Number(plan.price) <= 0) {
+      return res.status(400).json({ error: 'The Free plan does not require a payment.' });
+    }
 
-    // Apply Coupon discount
+    let coupon = null;
     if (couponCode) {
-      const [coupons] = await pool.query(
-        'SELECT * FROM coupons WHERE code = ? AND is_active = 1 AND (expiry_date IS NULL OR expiry_date >= CURDATE())',
-        [couponCode]
-      );
-      if (coupons.length > 0) {
-        const coupon = coupons[0];
-        if (coupon.discount_type === 'percent') {
-          finalAmount = finalAmount * (1 - Number(coupon.discount_value) / 100);
-        } else if (coupon.discount_type === 'flat') {
-          finalAmount = Math.max(0, finalAmount - Number(coupon.discount_value));
-        }
+      try {
+        coupon = await resolveCoupon(couponCode, req.user.id);
+      } catch (err) {
+        if (err.status) return res.status(err.status).json({ error: err.message });
+        throw err;
       }
     }
 
-    // Razorpay accepts amount in paise (multiply by 100)
-    const options = {
-      amount: Math.round(finalAmount * 100),
-      currency: 'INR',
-      receipt: `receipt_plan_${planId}_user_${req.user.id}_${Date.now()}`
-    };
-
-    let order;
-    let isMock = false;
-    try {
-      order = await razorpayInstance.orders.create(options);
-    } catch (sdkError) {
-      console.warn('Razorpay API error, using mock order fallback:', sdkError.message);
-      isMock = true;
-      order = {
-        id: `order_mock_${Date.now()}`,
-        amount: options.amount,
-        currency: options.currency
-      };
+    // Razorpay works in paise; minimum order is ₹1
+    const amountPaise = Math.round(applyCoupon(Number(plan.price), coupon) * 100);
+    if (amountPaise < 100) {
+      return res.status(400).json({ error: 'Order total must be at least ₹1 after discounts.' });
     }
+
+    let orderId;
+    let gateway;
+    if (PAYMENT_MODE === 'mock') {
+      orderId = `order_mock_${crypto.randomUUID().replace(/-/g, '')}`;
+      gateway = 'mock';
+    } else {
+      if (!razorpayInstance) {
+        return res.status(503).json({ error: 'Payments are not configured yet. Please contact support.' });
+      }
+      try {
+        const order = await razorpayInstance.orders.create({
+          amount: amountPaise,
+          currency: 'INR',
+          receipt: `u${req.user.id}_p${plan.id}_${Date.now()}`, // Razorpay limit: 40 chars
+          notes: { user_id: String(req.user.id), plan_id: String(plan.id), coupon: coupon?.code || '' }
+        });
+        orderId = order.id;
+        gateway = 'razorpay';
+      } catch (sdkError) {
+        console.error('Razorpay order creation failed:', sdkError?.error || sdkError);
+        return res.status(502).json({ error: 'Could not start the payment with Razorpay. Please try again.' });
+      }
+    }
+
+    await pool.query(
+      `INSERT INTO payment_orders (order_id, user_id, plan_id, amount_paise, currency, coupon_code, gateway, status)
+       VALUES (?, ?, ?, ?, 'INR', ?, ?, 'created')`,
+      [orderId, req.user.id, plan.id, amountPaise, coupon?.code || null, gateway]
+    );
 
     res.json({
       success: true,
-      key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_eL1x1a9XmN3o0S',
-      order_id: order.id,
-      amount: order.amount,
-      currency: order.currency,
-      is_mock: isMock
+      is_mock: gateway === 'mock',
+      key_id: gateway === 'razorpay' ? RAZORPAY_KEY_ID : null,
+      order_id: orderId,
+      amount: amountPaise,
+      currency: 'INR',
+      plan_name: plan.name
     });
   } catch (err) {
     console.error('Error creating Razorpay order:', err);
@@ -1017,77 +1651,105 @@ app.post('/api/subscriptions/razorpay-order', authenticateToken, async (req, res
   }
 });
 
-// Mock or verify Razorpay Upgrade subscription and process transaction
+// Step 2: verify the payment for an order this user created, then activate the plan.
+// The plan and amount come from the stored order - not from the request.
 app.post('/api/subscriptions/upgrade', authenticateToken, async (req, res) => {
-  const { planId, couponCode, razorpay_payment_id, razorpay_order_id, razorpay_signature } = req.body;
-  if (!planId) {
-    return res.status(400).json({ error: 'planId is required.' });
+  const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+  if (!razorpay_order_id) {
+    return res.status(400).json({ error: 'razorpay_order_id is required.' });
   }
 
   const pool = getPool();
   try {
-    // Retrieve target plan details
-    const [plans] = await pool.query('SELECT * FROM subscription_plans WHERE id = ?', [planId]);
-    if (plans.length === 0) {
-      return res.status(400).json({ error: 'Target plan does not exist.' });
+    const [orders] = await pool.query(
+      'SELECT * FROM payment_orders WHERE order_id = ? AND user_id = ?',
+      [razorpay_order_id, req.user.id]
+    );
+    if (orders.length === 0) {
+      return res.status(404).json({ error: 'Order not found.' });
+    }
+    const order = orders[0];
+    if (order.status === 'paid') {
+      return res.json({ success: true, message: 'Plan already activated.', transactionId: order.payment_id });
     }
 
-    const plan = plans[0];
-    let finalAmount = Number(plan.price);
+    let paymentId;
+    if (order.gateway === 'mock') {
+      if (PAYMENT_MODE !== 'mock') {
+        return res.status(400).json({ error: 'Mock orders cannot be completed while real payments are enabled.' });
+      }
+      paymentId = `pay_mock_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    } else {
+      if (!razorpay_payment_id || !razorpay_signature) {
+        return res.status(400).json({ error: 'razorpay_payment_id and razorpay_signature are required.' });
+      }
+      if (!razorpayInstance) {
+        return res.status(503).json({ error: 'Payments are not configured.' });
+      }
 
-    // Apply Coupon discount
-    if (couponCode) {
-      const [coupons] = await pool.query(
-        'SELECT * FROM coupons WHERE code = ? AND is_active = 1 AND (expiry_date IS NULL OR expiry_date >= CURDATE())',
-        [couponCode]
-      );
-      if (coupons.length > 0) {
-        const coupon = coupons[0];
-        if (coupon.discount_type === 'percent') {
-          finalAmount = finalAmount * (1 - Number(coupon.discount_value) / 100);
-        } else if (coupon.discount_type === 'flat') {
-          finalAmount = Math.max(0, finalAmount - Number(coupon.discount_value));
+      const expected = crypto
+        .createHmac('sha256', RAZORPAY_KEY_SECRET)
+        .update(`${order.order_id}|${razorpay_payment_id}`)
+        .digest('hex');
+      if (!safeEqualHex(expected, razorpay_signature)) {
+        return res.status(400).json({ error: 'Payment signature verification failed.' });
+      }
+
+      // Confirm with Razorpay that this payment belongs to this order and the full amount was paid
+      const payment = await razorpayInstance.payments.fetch(razorpay_payment_id);
+      if (payment.order_id !== order.order_id || Number(payment.amount) !== Number(order.amount_paise)) {
+        return res.status(400).json({ error: 'Payment does not match this order.' });
+      }
+      if (payment.status === 'authorized') {
+        await razorpayInstance.payments.capture(razorpay_payment_id, order.amount_paise, order.currency);
+      } else if (payment.status !== 'captured') {
+        return res.status(400).json({ error: `Payment is not complete (status: ${payment.status}).` });
+      }
+      paymentId = razorpay_payment_id;
+    }
+
+    await fulfillOrder(order.order_id, paymentId);
+    res.json({ success: true, message: 'Plan upgraded successfully.', transactionId: paymentId });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    console.error('Subscription upgrade error:', err?.error || err);
+    res.status(500).json({ error: 'Internal server error upgrading plan.' });
+  }
+});
+
+// Razorpay webhook: activates the plan even if the user closed the browser after paying.
+// Configure in Razorpay Dashboard -> Webhooks -> URL: https://<your-domain>/api/webhooks/razorpay
+// Events: payment.captured, order.paid. Secret -> RAZORPAY_WEBHOOK_SECRET in .env
+app.post('/api/webhooks/razorpay', async (req, res) => {
+  if (!RAZORPAY_WEBHOOK_SECRET) {
+    return res.status(503).json({ error: 'Webhook not configured.' });
+  }
+  const signature = req.headers['x-razorpay-signature'];
+  if (!signature || !req.rawBody) {
+    return res.status(400).json({ error: 'Missing signature.' });
+  }
+  const expected = crypto.createHmac('sha256', RAZORPAY_WEBHOOK_SECRET).update(req.rawBody).digest('hex');
+  if (!safeEqualHex(expected, signature)) {
+    return res.status(400).json({ error: 'Invalid signature.' });
+  }
+
+  try {
+    const event = req.body?.event;
+    if (event === 'payment.captured' || event === 'order.paid') {
+      const payment = req.body.payload?.payment?.entity;
+      if (payment?.order_id) {
+        const [orders] = await getPool().query('SELECT * FROM payment_orders WHERE order_id = ?', [payment.order_id]);
+        const order = orders[0];
+        if (order && order.gateway === 'razorpay' && Number(payment.amount) === Number(order.amount_paise)) {
+          await fulfillOrder(order.order_id, payment.id);
         }
       }
     }
-
-    let gateway = 'Mock Payment';
-    let txnId = `MOCK-TXN-${Date.now().toString().slice(-8)}`;
-
-    if (razorpay_payment_id && razorpay_order_id && razorpay_signature) {
-      // Real Razorpay signature verification
-      const crypto = await import('crypto');
-      const keySecret = process.env.RAZORPAY_KEY_SECRET || 'dummy_secret';
-      const hmac = crypto.createHmac('sha256', keySecret);
-      hmac.update(razorpay_order_id + '|' + razorpay_payment_id);
-      const generated_signature = hmac.digest('hex');
-
-      if (generated_signature !== razorpay_signature && keySecret !== 'dummy_secret') {
-        return res.status(400).json({ error: 'Payment signature verification failed.' });
-      }
-      gateway = 'Razorpay';
-      txnId = razorpay_payment_id;
-    }
-
-    // Create payment entry
-    await pool.query(
-      `INSERT INTO payments (user_id, plan_id, amount, gateway, transaction_id, status)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [req.user.id, plan.id, finalAmount, gateway, txnId, 'successful']
-    );
-
-    // Update user subscription mapping
-    await pool.query(
-      `INSERT INTO user_subscriptions (user_id, plan_id, status, starts_at, ends_at)
-       VALUES (?, ?, 'active', CURRENT_TIMESTAMP, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 1 MONTH))
-       ON DUPLICATE KEY UPDATE plan_id = VALUES(plan_id), status = 'active', starts_at = CURRENT_TIMESTAMP, ends_at = DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 1 MONTH)`,
-      [req.user.id, plan.id]
-    );
-
-    res.json({ success: true, message: 'Plan upgraded successfully.', transactionId: txnId });
+    res.json({ received: true });
   } catch (err) {
-    console.error('Subscription upgrade error:', err);
-    res.status(500).json({ error: 'Internal server error upgrading plan.' });
+    if (err.status === 409) return res.json({ received: true });
+    console.error('Razorpay webhook error:', err);
+    res.status(500).json({ error: 'Webhook processing failed.' }); // Razorpay will retry
   }
 });
 
@@ -1183,7 +1845,10 @@ app.get('/api/admin/users', authenticateAdmin, async (req, res) => {
   try {
     const [users] = await pool.query(
       `SELECT u.id, u.name, u.email, u.role, u.status, u.created_at, 
-              sp.name as plan_name, sp.key_name as plan_key
+              sp.name as plan_name, sp.key_name as plan_key,
+              us.ends_at as plan_ends_at, sp.download_limit,
+              (SELECT COUNT(*) FROM download_logs dl
+                 WHERE dl.user_id = u.id AND dl.downloaded_at > DATE_SUB(NOW(), INTERVAL 30 DAY)) as downloads_30d
        FROM users u
        LEFT JOIN user_subscriptions us ON u.id = us.user_id
        LEFT JOIN subscription_plans sp ON us.plan_id = sp.id
@@ -1379,7 +2044,7 @@ app.get('/api/admin/plans', authenticateAdmin, async (req, res) => {
   const pool = getPool();
   try {
     const [plans] = await pool.query('SELECT * FROM subscription_plans ORDER BY price ASC');
-    res.json(plans);
+    res.json(plans.map(p => ({ ...p, tier: planTier(p) })));
   } catch (err) {
     console.error('Admin plans fetch error:', err);
     res.status(500).json({ error: 'Internal server error.' });
@@ -1388,14 +2053,19 @@ app.get('/api/admin/plans', authenticateAdmin, async (req, res) => {
 
 app.put('/api/admin/plans/:id', authenticateAdmin, async (req, res) => {
   const { id } = req.params;
-  const { name, price, storage_limit_mb, download_limit, premium_templates } = req.body;
+  const { name, price, storage_limit_mb, download_limit, tier } = req.body;
+  const tierNum = Number(tier);
+  if (!Number.isInteger(tierNum) || tierNum < 0 || tierNum > 10) {
+    return res.status(400).json({ error: 'Plan level (tier) must be a whole number between 0 and 10.' });
+  }
   const pool = getPool();
   try {
+    // premium_templates is kept in sync for display: Pro level (2) and above
     await pool.query(
       `UPDATE subscription_plans 
-       SET name = ?, price = ?, storage_limit_mb = ?, download_limit = ?, premium_templates = ?
+       SET name = ?, price = ?, storage_limit_mb = ?, download_limit = ?, tier = ?, premium_templates = ?
        WHERE id = ?`,
-      [name, price, storage_limit_mb, download_limit, premium_templates ? 1 : 0, id]
+      [name, price, storage_limit_mb, download_limit, tierNum, tierNum >= 2 ? 1 : 0, id]
     );
     await logAudit(req.user.id, 'EDIT_PLAN', `Modified plan details of Plan ID: ${id}`);
     res.json({ success: true, message: 'Subscription plan updated successfully.' });
@@ -1427,28 +2097,88 @@ app.post('/api/admin/payments/:id/refund', authenticateAdmin, async (req, res) =
   const { id } = req.params;
   const pool = getPool();
   try {
-    await pool.query('UPDATE payments SET status = "refunded" WHERE id = ?', [id]);
-    await logAudit(req.user.id, 'REFUND_PAYMENT', `Refunded transaction payment record ID: ${id}`);
-    res.json({ success: true, message: 'Transaction refunded successfully.' });
+    const [rows] = await pool.query('SELECT * FROM payments WHERE id = ?', [id]);
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'Payment not found.' });
+    }
+    const payment = rows[0];
+    if (payment.status === 'refunded') {
+      return res.status(400).json({ error: 'This payment is already refunded.' });
+    }
+
+    // Real money back for Razorpay payments
+    if (payment.gateway === 'Razorpay') {
+      if (!razorpayInstance) {
+        return res.status(503).json({ error: 'Razorpay is not configured; cannot issue the refund.' });
+      }
+      try {
+        await razorpayInstance.payments.refund(payment.transaction_id, {
+          amount: Math.round(Number(payment.amount) * 100),
+          notes: { refunded_by_admin: String(req.user.id) }
+        });
+      } catch (rzpErr) {
+        console.error('Razorpay refund failed:', rzpErr?.error || rzpErr);
+        return res.status(502).json({ error: `Razorpay refund failed: ${rzpErr?.error?.description || 'unknown error'}` });
+      }
+    }
+
+    await pool.query("UPDATE payments SET status = 'refunded' WHERE id = ?", [id]);
+
+    // Remove the plan this payment bought, if the user is still on it
+    const freePlan = await getFreePlan(pool);
+    if (freePlan) {
+      await pool.query(
+        `UPDATE user_subscriptions SET plan_id = ?, status = 'active', starts_at = CURRENT_TIMESTAMP, ends_at = NULL
+          WHERE user_id = ? AND plan_id = ?`,
+        [freePlan.id, payment.user_id, payment.plan_id]
+      );
+    }
+
+    await logAudit(req.user.id, 'REFUND_PAYMENT', `Refunded payment ID ${id} (${payment.transaction_id}), user ${payment.user_id} moved to Free`);
+    res.json({ success: true, message: 'Payment refunded and the plan was removed.' });
   } catch (err) {
     console.error('Admin refund transaction error:', err);
     res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
+// min_plan_tier from the request; falls back to the old is_premium flag (premium = Pro level)
+function parseMinTier(body) {
+  if (body.min_plan_tier !== undefined && body.min_plan_tier !== null && body.min_plan_tier !== '') {
+    const t = Number(body.min_plan_tier);
+    if (Number.isInteger(t) && t >= 0 && t <= 10) return t;
+  }
+  return body.is_premium ? 2 : 0;
+}
+
+function validateCouponInput(discountType, discountValue, maxUses) {
+  if (!['percent', 'flat'].includes(discountType)) return 'discount_type must be "percent" or "flat".';
+  const v = Number(discountValue);
+  if (!(v > 0)) return 'Discount value must be greater than 0.';
+  if (discountType === 'percent' && v >= 100) return 'Percentage discount must be below 100%.';
+  if (maxUses !== undefined && maxUses !== null && maxUses !== '' && !(Number.isInteger(Number(maxUses)) && Number(maxUses) > 0)) {
+    return 'Max uses must be a positive whole number (or empty for unlimited).';
+  }
+  return null;
+}
+
 // Templates admin operations
 app.post('/api/admin/templates', authenticateAdmin, async (req, res) => {
-  const { id, name, type, tag, description, is_premium, bg_gradient, border_color, layout_type, bg_image, header_banner, footer_banner } = req.body;
+  const { id, name, type, tag, description, bg_gradient, border_color, layout_type, bg_image, header_banner, footer_banner } = req.body;
   if (!id || !name || !type) {
     return res.status(400).json({ error: 'Template id, name, and type are required.' });
   }
+  if (!TEMPLATE_ID_RE.test(id)) {
+    return res.status(400).json({ error: 'Template id may only contain lowercase letters, numbers, "-" and "_" (2-64 chars).' });
+  }
+  const minTier = parseMinTier(req.body);
 
   const pool = getPool();
   try {
     await pool.query(
-      `INSERT INTO templates (id, name, type, tag, description, is_premium, bg_gradient, border_color, layout_type, bg_image, header_banner, footer_banner)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, name, type, tag || '', description || '', is_premium ? 1 : 0, bg_gradient || '', border_color || '', layout_type || 'gst-invoice', bg_image || null, header_banner || null, footer_banner || null]
+      `INSERT INTO templates (id, name, type, tag, description, is_premium, min_plan_tier, bg_gradient, border_color, layout_type, bg_image, header_banner, footer_banner)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, name, type, tag || '', description || '', minTier > 0 ? 1 : 0, minTier, bg_gradient || '', border_color || '', layout_type || 'gst-invoice', bg_image || null, header_banner || null, footer_banner || null]
     );
     await logAudit(req.user.id, 'ADD_TEMPLATE', `Added template ${name} (ID: ${id})`);
     res.json({ success: true, message: 'Template registered successfully.' });
@@ -1460,15 +2190,16 @@ app.post('/api/admin/templates', authenticateAdmin, async (req, res) => {
 
 app.put('/api/admin/templates/:id', authenticateAdmin, async (req, res) => {
   const { id } = req.params;
-  const { name, type, tag, description, is_premium, bg_gradient, border_color, layout_type, bg_image, header_banner, footer_banner } = req.body;
+  const { name, type, tag, description, bg_gradient, border_color, layout_type, bg_image, header_banner, footer_banner } = req.body;
+  const minTier = parseMinTier(req.body);
 
   const pool = getPool();
   try {
     await pool.query(
       `UPDATE templates 
-       SET name = ?, type = ?, tag = ?, description = ?, is_premium = ?, bg_gradient = ?, border_color = ?, layout_type = ?, bg_image = ?, header_banner = ?, footer_banner = ?
+       SET name = ?, type = ?, tag = ?, description = ?, is_premium = ?, min_plan_tier = ?, bg_gradient = ?, border_color = ?, layout_type = ?, bg_image = ?, header_banner = ?, footer_banner = ?
        WHERE id = ?`,
-      [name, type, tag, description, is_premium ? 1 : 0, bg_gradient, border_color, layout_type, bg_image || null, header_banner || null, footer_banner || null, id]
+      [name, type, tag, description, minTier > 0 ? 1 : 0, minTier, bg_gradient, border_color, layout_type, bg_image || null, header_banner || null, footer_banner || null, id]
     );
     await logAudit(req.user.id, 'EDIT_TEMPLATE', `Edited template ID: ${id}`);
     res.json({ success: true, message: 'Template updated successfully.' });
@@ -1482,7 +2213,16 @@ app.delete('/api/admin/templates/:id', authenticateAdmin, async (req, res) => {
   const { id } = req.params;
   const pool = getPool();
   try {
+    // template_placeholders cascade from template_versions; assets/usage cascade from templates
+    await pool.query('UPDATE templates SET current_version_id = NULL WHERE id = ?', [id]);
+    await pool.query('DELETE FROM template_versions WHERE template_id = ?', [id]);
     await pool.query('DELETE FROM templates WHERE id = ?', [id]);
+
+    // Remove uploaded files (only for safe ids, and only inside public/templates)
+    if (TEMPLATE_ID_RE.test(id)) {
+      await fs.promises.rm(path.join(TEMPLATES_ROOT, id), { recursive: true, force: true });
+    }
+
     await logAudit(req.user.id, 'DELETE_TEMPLATE', `Deleted template ID: ${id}`);
     res.json({ success: true, message: 'Template deleted successfully.' });
   } catch (err) {
@@ -1504,17 +2244,20 @@ app.get('/api/admin/coupons', authenticateAdmin, async (req, res) => {
 });
 
 app.post('/api/admin/coupons', authenticateAdmin, async (req, res) => {
-  const { code, discount_type, discount_value, expiry_date, is_active } = req.body;
+  const { code, discount_type, discount_value, expiry_date, is_active, max_uses, once_per_user } = req.body;
   if (!code || !discount_type || !discount_value) {
     return res.status(400).json({ error: 'code, discount_type, and discount_value are required.' });
   }
+  const couponError = validateCouponInput(discount_type, discount_value, max_uses);
+  if (couponError) return res.status(400).json({ error: couponError });
 
   const pool = getPool();
   try {
     await pool.query(
-      `INSERT INTO coupons (code, discount_type, discount_value, expiry_date, is_active)
-       VALUES (?, ?, ?, ?, ?)`,
-      [code, discount_type, discount_value, expiry_date || null, is_active ? 1 : 0]
+      `INSERT INTO coupons (code, discount_type, discount_value, expiry_date, is_active, max_uses, once_per_user)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [String(code).trim().toUpperCase(), discount_type, discount_value, expiry_date || null, is_active ? 1 : 0,
+       max_uses ? Number(max_uses) : null, once_per_user === undefined ? 1 : (once_per_user ? 1 : 0)]
     );
     await logAudit(req.user.id, 'CREATE_COUPON', `Created coupon ${code}`);
     res.json({ success: true, message: 'Coupon created successfully.' });
@@ -1526,15 +2269,18 @@ app.post('/api/admin/coupons', authenticateAdmin, async (req, res) => {
 
 app.put('/api/admin/coupons/:id', authenticateAdmin, async (req, res) => {
   const { id } = req.params;
-  const { code, discount_type, discount_value, expiry_date, is_active } = req.body;
+  const { code, discount_type, discount_value, expiry_date, is_active, max_uses, once_per_user } = req.body;
+  const couponError = validateCouponInput(discount_type, discount_value, max_uses);
+  if (couponError) return res.status(400).json({ error: couponError });
 
   const pool = getPool();
   try {
     await pool.query(
       `UPDATE coupons 
-       SET code = ?, discount_type = ?, discount_value = ?, expiry_date = ?, is_active = ?
+       SET code = ?, discount_type = ?, discount_value = ?, expiry_date = ?, is_active = ?, max_uses = ?, once_per_user = ?
        WHERE id = ?`,
-      [code, discount_type, discount_value, expiry_date || null, is_active ? 1 : 0, id]
+      [String(code).trim().toUpperCase(), discount_type, discount_value, expiry_date || null, is_active ? 1 : 0,
+       max_uses ? Number(max_uses) : null, once_per_user === undefined ? 1 : (once_per_user ? 1 : 0), id]
     );
     await logAudit(req.user.id, 'EDIT_COUPON', `Edited coupon record ID: ${id}`);
     res.json({ success: true, message: 'Coupon updated successfully.' });
@@ -1841,32 +2587,24 @@ app.get('/api/admin/analytics', authenticateAdmin, async (req, res) => {
   }
 });
 
-// Get template version details
+// Get template version details (version = "latest" or e.g. "1.0.0")
 app.get('/api/templates/:id/version/:version', async (req, res) => {
   const { id, version } = req.params;
-  const pool = getPool();
+  if (!TEMPLATE_ID_RE.test(id) || (version !== 'latest' && !TEMPLATE_VERSION_RE.test(version))) {
+    return res.status(400).json({ error: 'Invalid template id or version.' });
+  }
   try {
-    const [versions] = await pool.query(
-      'SELECT * FROM template_versions WHERE template_id = ? AND version = ?',
-      [id, version]
-    );
-    if (versions.length === 0) {
+    const versionData = await getTemplateVersionRow(id, version);
+    if (!versionData) {
       return res.status(404).json({ error: 'Template version not found' });
     }
-    const versionData = versions[0];
-    
-    // Read files
-    const htmlFilePath = path.join(process.cwd(), versionData.html_path);
-    const cssFilePath = path.join(process.cwd(), versionData.css_path);
-    
-    const htmlContent = await fs.promises.readFile(htmlFilePath, 'utf8');
-    const cssContent = await fs.promises.readFile(cssFilePath, 'utf8');
-    
+    const { html, css } = await readTemplateFiles(versionData);
+
     res.json({
       template_id: id,
-      version: version,
-      html: htmlContent,
-      css: cssContent,
+      version: versionData.version,
+      html,
+      css,
       manifest: typeof versionData.manifest_json === 'string' ? JSON.parse(versionData.manifest_json) : versionData.manifest_json
     });
   } catch (err) {
@@ -1875,73 +2613,110 @@ app.get('/api/templates/:id/version/:version', async (req, res) => {
   }
 });
 
+// Collect {{ var }}, {% for x in list %} and {% if var %} names used by a template
+function extractPlaceholders(html) {
+  const keys = new Set();
+  const loopVars = new Set();
+  for (const m of html.matchAll(/\{%\s*for\s+(\w+)\s+in\s+([\w.]+)\s*%\}/g)) {
+    loopVars.add(m[1]);
+    keys.add(m[2]);
+  }
+  for (const m of html.matchAll(/\{%\s*if\s+([\w.]+)\s*%\}/g)) {
+    if (!loopVars.has(m[1].split('.')[0])) keys.add(m[1]);
+  }
+  for (const m of html.matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)) {
+    if (!loopVars.has(m[1].split('.')[0])) keys.add(m[1]);
+  }
+  return [...keys].slice(0, 200);
+}
+
+// Reject markup that can run code in users' browsers (templates are rendered inside the app)
+function findUnsafeTemplateMarkup(html) {
+  if (/<script\b/i.test(html)) return '<script> tags are not allowed in templates.';
+  if (/<(iframe|object|embed|base|meta|link)\b/i.test(html)) return 'iframe/object/embed/base/meta/link tags are not allowed in templates.';
+  if (/\son[a-z]+\s*=/i.test(html)) return 'Inline event handlers (onclick=, onerror=, ...) are not allowed in templates.';
+  if (/javascript\s*:/i.test(html)) return 'javascript: URLs are not allowed in templates.';
+  return null;
+}
+
 // Admin template upload payload (combines metadata + files)
 app.post('/api/admin/templates/upload', authenticateAdmin, async (req, res) => {
-  const { id, name, type, tag, description, is_premium, version, html, css, metadata } = req.body;
-  
+  const { id, name, type, tag, description, version, html, css, metadata } = req.body;
+
   if (!id || !name || !type || !version || !html || !css) {
     return res.status(400).json({ error: 'id, name, type, version, html, and css are required.' });
   }
+  if (!TEMPLATE_ID_RE.test(id)) {
+    return res.status(400).json({ error: 'Template id may only contain lowercase letters, numbers, "-" and "_" (2-64 chars).' });
+  }
+  if (BUILT_IN_TEMPLATE_IDS.has(id)) {
+    return res.status(400).json({ error: `"${id}" is a built-in template id. Please choose a different id.` });
+  }
+  if (!TEMPLATE_VERSION_RE.test(version)) {
+    return res.status(400).json({ error: 'Version must look like 1.0.0' });
+  }
+  const unsafe = findUnsafeTemplateMarkup(html);
+  if (unsafe) {
+    return res.status(400).json({ error: unsafe });
+  }
+  if (/<\/style/i.test(css) || /expression\s*\(|javascript\s*:/i.test(css)) {
+    return res.status(400).json({ error: 'The CSS contains disallowed content.' });
+  }
+  const minTier = parseMinTier(req.body);
 
   const pool = getPool();
   try {
-    // 1. Create directory structure in public folder
-    const targetDir = path.join('public', 'templates', id, version);
+    // 1. Write files under public/templates/<id>/<version>/
+    const targetDir = path.join(TEMPLATES_ROOT, id, version);
     await fs.promises.mkdir(targetDir, { recursive: true });
-    
-    const htmlPath = path.join(targetDir, 'template.html');
-    const cssPath = path.join(targetDir, 'styles.css');
-    
-    await fs.promises.writeFile(htmlPath, html, 'utf8');
-    await fs.promises.writeFile(cssPath, css, 'utf8');
-    
+    await fs.promises.writeFile(path.join(targetDir, 'template.html'), html, 'utf8');
+    await fs.promises.writeFile(path.join(targetDir, 'styles.css'), css, 'utf8');
+
     // 2. Insert or update the main template record
     await pool.query(`
-      INSERT INTO templates (id, name, type, tag, description, is_premium, layout_type, preview_image)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO templates (id, name, type, tag, description, is_premium, min_plan_tier, layout_type, preview_image)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE
         name = VALUES(name),
         type = VALUES(type),
         tag = VALUES(tag),
         description = VALUES(description),
         is_premium = VALUES(is_premium),
+        min_plan_tier = VALUES(min_plan_tier),
         layout_type = VALUES(layout_type),
-        preview_image = VALUES(preview_image)
-    `, [id, name, type, tag || null, description || null, is_premium ? 1 : 0, id, req.body.preview_image || null]);
-    
-    // 3. Save template version record
-    const manifestJson = JSON.stringify(metadata || {});
+        preview_image = COALESCE(VALUES(preview_image), preview_image)
+    `, [id, name, type, tag || null, description || null, minTier > 0 ? 1 : 0, minTier, id, req.body.preview_image || null]);
+
+    // 3. Save template version record (unique per template+version; LAST_INSERT_ID returns the existing row on update)
+    const placeholders = extractPlaceholders(html);
+    const manifestJson = JSON.stringify({ ...(metadata || {}), placeholders });
     const [versionResult] = await pool.query(`
       INSERT INTO template_versions (template_id, version, html_path, css_path, manifest_json, changelog)
       VALUES (?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE
+        id = LAST_INSERT_ID(id),
         html_path = VALUES(html_path),
         css_path = VALUES(css_path),
         manifest_json = VALUES(manifest_json),
         changelog = VALUES(changelog)
-    `, [id, version, `public/templates/${id}/${version}/template.html`, `public/templates/${id}/${version}/styles.css`, manifestJson, 'Initial Release']);
-    
+    `, [id, version, `public/templates/${id}/${version}/template.html`, `public/templates/${id}/${version}/styles.css`,
+        manifestJson, req.body.changelog || `Version ${version}`]);
+
     const versionId = versionResult.insertId;
-    if (versionId) {
-      // Set as current version
-      await pool.query('UPDATE templates SET current_version_id = ? WHERE id = ?', [versionId, id]);
-      
-      // Save placeholders if present in metadata
-      if (metadata && Array.isArray(metadata.placeholders)) {
-        // Clear old ones first
-        await pool.query('DELETE FROM template_placeholders WHERE version_id = ?', [versionId]);
-        for (const placeholder of metadata.placeholders) {
-          await pool.query(
-            'INSERT INTO template_placeholders (version_id, placeholder_key, data_type) VALUES (?, ?, ?)',
-            [versionId, placeholder, 'string']
-          );
-        }
-      }
+
+    // 4. Make it the current version and refresh its placeholder list
+    await pool.query('UPDATE templates SET current_version_id = ? WHERE id = ?', [versionId, id]);
+    await pool.query('DELETE FROM template_placeholders WHERE version_id = ?', [versionId]);
+    for (const key of placeholders) {
+      await pool.query(
+        'INSERT INTO template_placeholders (version_id, placeholder_key, data_type) VALUES (?, ?, ?)',
+        [versionId, key, 'string']
+      );
     }
-    
+
     await logAudit(req.user.id, 'UPLOAD_TEMPLATE', `Uploaded template ${name} (v${version})`);
-    
-    res.json({ success: true, message: `Template ${name} (v${version}) uploaded successfully.` });
+
+    res.json({ success: true, message: `Template ${name} (v${version}) uploaded successfully.`, placeholders });
   } catch (err) {
     console.error('Error uploading template:', err);
     res.status(500).json({ error: 'Internal server error saving template.' });
