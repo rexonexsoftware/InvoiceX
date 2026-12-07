@@ -73,6 +73,10 @@ export default function RegisterPage() {
       setError('Please fill in all fields.');
       return;
     }
+    if (password.length < 8) {
+      setError('Use a password of at least 8 characters.');
+      return;
+    }
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       return;
@@ -180,7 +184,8 @@ export default function RegisterPage() {
                     value={password}
                     onChange={(e) => { setPassword(e.target.value); setError(''); }}
                     className="w-full text-xs pl-11 pr-4 py-3.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 focus:bg-white transition-colors"
-                    placeholder="••••••••"
+                    placeholder="At least 8 characters"
+                    autoComplete="new-password"
                   />
                 </div>
               </div>
@@ -208,6 +213,12 @@ export default function RegisterPage() {
                 Register Account
                 <ArrowRight className="w-4 h-4" />
               </button>
+              <p className="text-[10px] text-slate-500 font-semibold text-center leading-relaxed">
+                By creating an account (including with Google), you agree to our{' '}
+                <Link to="/terms" className="text-brand-blue font-bold hover:underline">Terms</Link> and{' '}
+                <Link to="/privacy" className="text-brand-blue font-bold hover:underline">Privacy Policy</Link>.
+                We'll email you a link to confirm your address.
+              </p>
             </form>
 
             <div className="relative my-6 text-center">

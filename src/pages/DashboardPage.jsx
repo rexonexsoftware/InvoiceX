@@ -13,10 +13,19 @@ import {
   Plus,
   Settings,
   TrendingUp,
-  PlusCircle
+  PlusCircle,
+  Pencil
 } from 'lucide-react';
+import VerifyEmailBanner from '../components/VerifyEmailBanner';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+
+function formatShortInr(n) {
+  if (n >= 10000000) return `₹${(n / 10000000).toFixed(1)}Cr`;
+  if (n >= 100000) return `₹${(n / 100000).toFixed(1)}L`;
+  if (n >= 1000) return `₹${(n / 1000).toFixed(1)}k`;
+  return `₹${Math.round(n)}`;
+}
 
 export default function DashboardPage() {
   const navigate = useNavigate();
@@ -25,6 +34,8 @@ export default function DashboardPage() {
     documents, 
     drafts, 
     deleteDraft, 
+    deleteDocument,
+    setDocuments,
     setTemplateId,
     company,
   } = useDocument();
@@ -49,10 +60,35 @@ export default function DashboardPage() {
   const [activeTab, setActiveTab] = useState('all'); // 'all', 'drafts', 'documents'
 
   // Statistics calculations
+  // Last 6 months of invoice totals (by invoice date), with the paid part
+  const monthly = React.useMemo(() => {
+    const now = new Date();
+    const months = [];
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      months.push({
+        key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`,
+        label: d.toLocaleDateString('en-IN', { month: 'short' }),
+        total: 0,
+        paid: 0,
+      });
+    }
+    for (const doc of documents) {
+      if (doc.type !== 'invoice' || doc.status === 'Cancelled' || !doc.date) continue;
+      const m = months.find(x => x.key === String(doc.date).slice(0, 7));
+      if (!m) continue;
+      const amount = Number(doc.amount) || 0;
+      m.total += amount;
+      if (doc.status === 'Paid') m.paid += amount;
+    }
+    return months;
+  }, [documents]);
+  const monthlyMax = Math.max(...monthly.map(m => m.total), 1);
+
   const totalInvoices = documents.filter(d => d.type === 'invoice').length;
   const totalQuotations = documents.filter(d => d.type === 'quotation').length;
   const totalDrafts = drafts.length;
-  const totalDownloads = documents.length; // representing ready to download generated documents
+  const downloads30d = account?.usage?.downloads_30d ?? 0;
 
   const handleCreateInvoiceAction = () => {
     localStorage.setItem('invoicex_category_filter', 'Invoice');
@@ -138,7 +174,7 @@ export default function DashboardPage() {
         body: JSON.stringify({ status: newStatus })
       });
       if (res.ok) {
-        window.location.reload();
+        setDocuments(prev => prev.map(d => (d.id === docId ? { ...d, status: newStatus } : d)));
       } else {
         const err = await res.json();
         alert(`Failed to update status: ${err.error || 'Unknown error'}`);
@@ -148,21 +184,30 @@ export default function DashboardPage() {
     }
   };
 
-  const handleViewDocument = (doc) => {
-    if (doc.data) {
-      localStorage.setItem('invoicex_draft', JSON.stringify(doc.data));
-    } else {
-      localStorage.setItem('invoicex_draft', JSON.stringify({
-        templateId: doc.templateId,
-        company: company,
-        client: { name: doc.clientName, address: '' },
-        details: { number: doc.number, date: doc.date, docType: doc.type, currency: '₹', gstEnabled: true },
-        items: [{ name: doc.title || 'Item', quantity: 1, price: doc.amount }],
-        totals: { grandTotal: doc.amount, subtotal: doc.amount }
-      }));
-    }
+  // Opens a saved document. It keeps its id, so saving again updates it instead of making a copy.
+  const openDocument = (doc, mode) => {
+    const data = doc.data ? { ...doc.data } : {
+      templateId: doc.templateId,
+      company: company,
+      client: { name: doc.clientName, address: '' },
+      details: { number: doc.number, date: doc.date, docType: doc.type, currency: '₹', gstEnabled: true },
+      items: [{ name: doc.title || 'Item', quantity: 1, price: Number(doc.amount) }],
+    };
+    data.details = { ...(data.details || {}), documentId: doc.id, status: doc.status || data.details?.status };
+    localStorage.setItem('invoicex_draft', JSON.stringify(data));
     setTemplateId(doc.templateId);
-    navigate('/preview');
+    navigate(mode === 'edit' ? `/builder/${doc.templateId}` : '/preview');
+  };
+  const handleViewDocument = (doc) => openDocument(doc, 'view');
+
+  const handleDeleteDocument = async (doc) => {
+    const label = `${doc.type === 'quotation' ? 'quotation' : 'invoice'} ${doc.number}`;
+    const advice = doc.type === 'invoice'
+      ? '\n\nIf you already sent this invoice to your client, consider changing its status to Cancelled instead, so your records stay complete.'
+      : '';
+    if (!confirm(`Delete ${label}? This can't be undone.${advice}`)) return;
+    const r = await deleteDocument(doc.id);
+    if (!r.ok) alert(r.error);
   };
 
   return (
@@ -171,6 +216,10 @@ export default function DashboardPage() {
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-10 flex flex-col gap-8 text-left">
         
+        {account && !account.user.email_verified && account.user.role !== 'superadmin' && (
+          <VerifyEmailBanner email={account.user.email} />
+        )}
+
         {/* Welcome Header */}
         <div className="bg-white border border-slate-200/80 rounded-3xl p-6 sm:p-8 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 relative overflow-hidden">
           <div className="absolute top-0 right-0 w-40 h-40 bg-brand-cyan/5 rounded-full blur-2xl pointer-events-none"></div>
@@ -198,7 +247,7 @@ export default function DashboardPage() {
               <FileText className="w-4 h-4 text-brand-blue" />
             </div>
             <div className="text-2xl font-black text-slate-900 tracking-tight mt-2.5">{totalInvoices}</div>
-            <p className="text-[9px] text-slate-450 mt-1.5 font-bold uppercase tracking-wider">Generated files</p>
+            <p className="text-[9px] text-slate-450 mt-1.5 font-bold uppercase tracking-wider">Saved invoices</p>
           </div>
 
           <div className="bg-white border border-slate-200/85 p-5 sm:p-6 rounded-3xl shadow-sm">
@@ -207,7 +256,7 @@ export default function DashboardPage() {
               <Layout className="w-4 h-4 text-brand-cyan" />
             </div>
             <div className="text-2xl font-black text-slate-900 tracking-tight mt-2.5">{totalQuotations}</div>
-            <p className="text-[9px] text-slate-455 mt-1.5 font-bold uppercase tracking-wider">Active estimates</p>
+            <p className="text-[9px] text-slate-455 mt-1.5 font-bold uppercase tracking-wider">Saved quotations</p>
           </div>
 
           <div className="bg-white border border-slate-200/85 p-5 sm:p-6 rounded-3xl shadow-sm">
@@ -224,8 +273,8 @@ export default function DashboardPage() {
               <span className="text-[10px] font-bold uppercase tracking-wider">Downloads</span>
               <FolderDown className="w-4 h-4 text-emerald-500" />
             </div>
-            <div className="text-2xl font-black text-slate-900 tracking-tight mt-2.5">{totalDownloads}</div>
-            <p className="text-[9px] text-slate-450 mt-1.5 font-bold uppercase tracking-wider">Ready layouts</p>
+            <div className="text-2xl font-black text-slate-900 tracking-tight mt-2.5">{downloads30d}</div>
+            <p className="text-[9px] text-slate-450 mt-1.5 font-bold uppercase tracking-wider">In the last 30 days</p>
           </div>
         </div>
 
@@ -286,40 +335,39 @@ export default function DashboardPage() {
 
         {/* Analytics & Layout Switcher row */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Visual Trends Chart (Stripe-like) */}
+          {/* Monthly invoice totals, from this customer's own invoices */}
           <div className="lg:col-span-8 bg-white border border-slate-200 rounded-3xl p-6 shadow-sm">
-            <div className="flex justify-between items-center mb-6">
+            <div className="flex justify-between items-start gap-4 mb-6">
               <div>
-                <h3 className="font-black text-slate-950 text-sm uppercase tracking-wider">Revenue & Invoicing Trends</h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">Real-time statistics of Paid billing records.</p>
+                <h3 className="font-black text-slate-950 text-sm uppercase tracking-wider">Invoiced in the last 6 months</h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">Totals of your invoices by invoice date (cancelled invoices are left out).</p>
               </div>
-              <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1 rounded-full flex items-center gap-1"><TrendingUp className="w-4 h-4 text-emerald-500" /> Active data</span>
+              <div className="flex items-center gap-3 text-[10px] font-bold text-slate-500 shrink-0">
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-brand-blue/25" /> Invoiced</span>
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" /> Paid</span>
+              </div>
             </div>
 
-            {/* Custom visual SVG Chart */}
-            <div className="relative h-56 w-full flex items-end">
-              <svg className="absolute inset-0 w-full h-full" viewBox="0 0 500 200" preserveAspectRatio="none">
-                {/* Area Gradient fill */}
-                <defs>
-                  <linearGradient id="chartGlow" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#007BFF" stopOpacity="0.12" />
-                    <stop offset="100%" stopColor="#00C6FF" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
-                <path d="M 0,200 L 0,150 Q 80,60 160,110 T 320,50 T 480,90 T 500,80 L 500,200 Z" fill="url(#chartGlow)" />
-                {/* Trend line */}
-                <path d="M 0,150 Q 80,60 160,110 T 320,50 T 480,90 T 500,80" fill="none" stroke="#007BFF" strokeWidth="3" strokeLinecap="round" />
-              </svg>
-              {/* Overlay labels */}
-              <div className="absolute left-4 bottom-4 text-[9px] font-bold text-slate-400 flex flex-col gap-4 font-mono select-none">
-                <p>₹200k</p>
-                <p>₹100k</p>
-                <p>₹0k</p>
+            {monthly.some(m => m.total > 0) ? (
+              <div className="h-56 flex items-end gap-3">
+                {monthly.map(m => (
+                  <div key={m.key} className="flex-1 h-full flex flex-col justify-end items-center gap-2 min-w-0">
+                    <span className="text-[10px] font-bold text-slate-700 truncate max-w-full">{m.total > 0 ? formatShortInr(m.total) : ''}</span>
+                    <div className="w-full max-w-[56px] relative rounded-t-lg bg-brand-blue/20 overflow-hidden" style={{ height: `${Math.max(m.total / monthlyMax * 100, m.total > 0 ? 3 : 0)}%` }}
+                      title={`${m.label}: ₹${m.total.toLocaleString('en-IN')} invoiced, ₹${m.paid.toLocaleString('en-IN')} paid`}>
+                      <div className="absolute bottom-0 left-0 right-0 bg-emerald-500" style={{ height: m.total ? `${(m.paid / m.total) * 100}%` : 0 }} />
+                    </div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase">{m.label}</span>
+                  </div>
+                ))}
               </div>
-              <div className="absolute right-4 bottom-4 text-[9px] font-bold text-slate-400 uppercase font-mono select-none">
-                Jan - Jun 2026
+            ) : (
+              <div className="h-56 flex flex-col items-center justify-center text-center border border-dashed border-slate-200 rounded-2xl px-6">
+                <TrendingUp className="w-6 h-6 text-slate-300 mb-2" />
+                <p className="text-xs font-bold text-slate-500">No invoices in the last 6 months yet</p>
+                <p className="text-[11px] text-slate-400 mt-1">Your monthly totals will appear here as you create invoices. Mark them Paid to see what you've collected.</p>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Plan & usage */}
@@ -432,7 +480,7 @@ export default function DashboardPage() {
 
                         <div className="flex items-center gap-4">
                           <div className="text-right">
-                            <p className="font-extrabold text-slate-900 text-sm">₹ {doc.amount.toLocaleString()}</p>
+                            <p className="font-extrabold text-slate-900 text-sm">₹ {Number(doc.amount).toLocaleString('en-IN')}</p>
                             <span className={`inline-block text-[8px] font-bold px-2 py-0.5 mt-1 rounded-full uppercase tracking-wider ${getStatusColor(doc.status, doc.type)}`}>
                               {doc.status || (doc.type === 'invoice' ? 'Issued' : 'Sent')}
                             </span>
@@ -583,7 +631,7 @@ export default function DashboardPage() {
                                 )}
                               </select>
                             </td>
-                            <td className="p-4 text-right font-bold text-slate-900">₹ {doc.amount.toLocaleString()}</td>
+                            <td className="p-4 text-right font-bold text-slate-900">₹ {Number(doc.amount).toLocaleString('en-IN')}</td>
                             <td className="p-4 text-center flex items-center justify-center gap-1.5">
                               {doc.type === 'quotation' && (doc.status || 'Sent') === 'Accepted' && (
                                 <button
@@ -599,6 +647,20 @@ export default function DashboardPage() {
                                 className="inline-flex items-center gap-1 text-[10px] font-bold text-brand-blue hover:underline cursor-pointer"
                               >
                                 View <ArrowUpRight className="w-3 h-3" />
+                              </button>
+                              <button
+                                onClick={() => openDocument(doc, 'edit')}
+                                className="p-1.5 border border-slate-200 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-900 cursor-pointer"
+                                title="Edit"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => handleDeleteDocument(doc)}
+                                className="p-1.5 border border-slate-200 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                title="Delete"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </td>
                           </tr>

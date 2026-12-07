@@ -10,6 +10,14 @@ import RegisterPage from './pages/RegisterPage';
 import DashboardPage from './pages/DashboardPage';
 import AccountPage from './pages/AccountPage';
 import AdminDashboard from './pages/admin/AdminDashboard';
+import ForgotPasswordPage from './pages/ForgotPasswordPage';
+import ResetPasswordPage from './pages/ResetPasswordPage';
+import VerifyEmailPage from './pages/VerifyEmailPage';
+import TermsPage from './pages/legal/TermsPage';
+import PrivacyPage from './pages/legal/PrivacyPage';
+import RefundPage from './pages/legal/RefundPage';
+import ContactPage from './pages/legal/ContactPage';
+import SharedDocumentPage from './pages/SharedDocumentPage';
 
 export default function App() {
   return (
@@ -27,6 +35,14 @@ export default function App() {
         <Route path="/customize/:documentId" element={<CustomizePage />} />
         <Route path="/account" element={<AccountPage />} />
         <Route path="/admin" element={<AdminDashboard />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
+        <Route path="/terms" element={<TermsPage />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/refund-policy" element={<RefundPage />} />
+        <Route path="/contact" element={<ContactPage />} />
+        <Route path="/view/:token" element={<SharedDocumentPage />} />
       </Routes>
     </Router>
   );

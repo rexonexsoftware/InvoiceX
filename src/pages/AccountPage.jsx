@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useDocument } from '../context/DocumentContext';
 import { describeExtra } from '../utils/planAccess';
+import VerifyEmailBanner from '../components/VerifyEmailBanner';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 
@@ -288,8 +289,10 @@ function ProfileTab({ account, onNameSaved, onPasswordSet }) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not change the password.');
+      // Other devices are signed out; keep this one signed in with the fresh session
+      if (data.token) localStorage.setItem('invoicex_token', data.token);
       setPw({ current: '', next: '', confirm: '' });
-      setPwMsg({ kind: 'ok', text: hasPassword ? 'Password changed.' : 'Password set. You can now also log in with your email and password.' });
+      setPwMsg({ kind: 'ok', text: hasPassword ? 'Password changed. Other devices have been signed out.' : 'Password set. You can now also log in with your email and password.' });
       onPasswordSet();
     } catch (err) {
       setPwMsg({ kind: 'error', text: err.message });
@@ -628,6 +631,10 @@ export default function AccountPage() {
         </Link>
         <h1 className="text-3xl font-extrabold text-slate-950 tracking-tight">My account</h1>
         <p className="text-sm text-slate-500 font-semibold mt-1">Your plan, usage, profile and the defaults used on new documents.</p>
+
+        {account && !account.user.email_verified && account.user.role !== 'superadmin' && (
+          <div className="mt-6"><VerifyEmailBanner email={account.user.email} /></div>
+        )}
 
         <div className="mt-8 grid lg:grid-cols-[220px_1fr] gap-8 items-start">
           <nav className="flex lg:flex-col gap-1 overflow-x-auto bg-white border border-slate-200 rounded-2xl p-2 shadow-sm">

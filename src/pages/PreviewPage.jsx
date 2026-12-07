@@ -5,19 +5,20 @@ import InvoiceMockup from '../components/InvoiceMockup';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { downloadAsPDF, downloadAsImage } from '../utils/exportUtils';
+import { ShareModal, EmailModal } from '../components/ShareDocumentModals';
 import { 
   ArrowLeft, 
   Settings2, 
   Download, 
   Printer, 
-  Share2, 
-  Mail, 
   Save, 
   Copy, 
   ArrowUpRight, 
-  Check,
   ChevronDown,
-  Crown
+  Crown,
+  Share2,
+  Mail,
+  Loader2
 } from 'lucide-react';
 
 export default function PreviewPage() {
@@ -38,8 +39,11 @@ export default function PreviewPage() {
     saveDraft,
     loadDraft,
     addDocument,
+    updateDetails,
+    saveCurrentDocument,
     checkAndLogDownload
   } = useDocument();
+  const [saveError, setSaveError] = useState('');
 
   const [showLimitModal, setShowLimitModal] = useState(false);
   const [limitExceededError, setLimitExceededError] = useState('');
@@ -78,11 +82,25 @@ export default function PreviewPage() {
     loadDraft();
   }, [loadDraft]);
 
-  // Log this document in dashboard history
+  // Save this document to the dashboard. Each document gets a permanent id the first time,
+  // so later edits (even a changed number) update it instead of creating a copy.
   React.useEffect(() => {
-    if (details.number && client.name) {
+    if (!details.number || !client.name) return;
+    if (!details.documentId) {
+      const newId = `doc-${crypto.randomUUID()}`;
+      updateDetails('documentId', newId);
+      try {
+        const open = JSON.parse(localStorage.getItem('invoicex_draft') || 'null');
+        if (open?.details) {
+          open.details.documentId = newId;
+          localStorage.setItem('invoicex_draft', JSON.stringify(open));
+        }
+      } catch { /* the id is still kept in memory */ }
+      return;
+    }
+    {
       addDocument({
-        id: details.number ? `doc-${details.number.replace(/\s+/g, '')}` : `doc-${Date.now()}`,
+        id: details.documentId,
         templateId,
         company,
         client,
@@ -96,9 +114,10 @@ export default function PreviewPage() {
         signature,
         styling,
         layout
-      });
+      }).then(r => setSaveError(r && !r.ok ? r.error : ''));
     }
   }, [
+    updateDetails,
     details.number,
     details.docType,
     client.name,
@@ -120,9 +139,21 @@ export default function PreviewPage() {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [duplicateSuccess, setDuplicateSuccess] = useState(false);
-  const [modalType, setModalType] = useState(null); // 'share', 'email'
-  const [emailAddress, setEmailAddress] = useState('');
-  const [copiedLink, setCopiedLink] = useState(false);
+  // Share / Email dialogs work on the saved document, so it is saved before they open
+  const [shareDialog, setShareDialog] = useState(null); // { type: 'share' | 'email', docId }
+  const [opening, setOpening] = useState('');
+
+  const openShareDialog = async (type) => {
+    setOpening(type);
+    const saved = await saveCurrentDocument();
+    setOpening('');
+    if (!saved.ok) {
+      setSaveError(saved.error);
+      return;
+    }
+    setSaveError('');
+    setShareDialog({ type, docId: saved.id });
+  };
 
   const handlePrint = () => {
     window.print();
@@ -134,22 +165,35 @@ export default function PreviewPage() {
     setTimeout(() => setSaveSuccess(false), 2000);
   };
 
-  const handleDuplicate = () => {
-    // Generate new document number by appending a suffix
+  // Start a new document with the same content and the next free number
+  const handleDuplicate = async () => {
+    const type = details.docType === 'quotation' ? 'quotation' : 'invoice';
+    let number = '';
+    try {
+      const res = await fetch(`/api/account/next-number?type=${type}`, {
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('invoicex_token')}` }
+      });
+      if (res.ok) number = (await res.json()).number || '';
+    } catch { /* leave the number for the user to fill in */ }
+    const today = new Date().toISOString().split('T')[0];
+    const copy = {
+      templateId, company, client, items, notes, terms, signature, styling, layout,
+      details: { ...details, number, date: today, documentId: undefined, convertedFrom: undefined, status: 'Draft' },
+    };
+    localStorage.setItem('invoicex_draft', JSON.stringify(copy));
     setDuplicateSuccess(true);
-    setTimeout(() => setDuplicateSuccess(false), 2000);
-  };
-
-  const handleShareCopy = () => {
-    navigator.clipboard.writeText(window.location.href);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+    setTimeout(() => navigate(`/builder/${templateId}`), 600);
   };
 
   // 1. Download PDF using html2canvas & jsPDF!
   const performDownload = async (format, downloadCallback) => {
-    const docId = details.number ? `doc-${details.number.replace(/\s+/g, '')}` : `doc-${Date.now()}`;
-    const check = await checkAndLogDownload(docId, format, templateId);
+    // A downloaded document is always saved first, so it shows on the dashboard and its number is used up
+    const saved = await saveCurrentDocument();
+    if (!saved.ok) {
+      setSaveError(saved.error);
+      return;
+    }
+    const check = await checkAndLogDownload(saved.id, format, templateId);
     if (check.success) {
       await downloadCallback();
     } else {
@@ -299,12 +343,6 @@ export default function PreviewPage() {
     setDropdownOpen(false);
   };
 
-  const handleEmailSend = (e) => {
-    e.preventDefault();
-    if (!emailAddress) return;
-    setModalType(null);
-    setEmailAddress('');
-  };
 
   return (
     <div className="w-full min-h-screen bg-slate-100 flex flex-col print:bg-white print:p-0">
@@ -358,13 +396,39 @@ export default function PreviewPage() {
                 <Copy className="w-4 h-4" />
                 {duplicateSuccess ? (
                   <span className="absolute -bottom-8 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-[9px] font-bold px-2 py-0.5 rounded shadow-lg whitespace-nowrap z-50">
-                    Copied!
+                    Opening copy…
                   </span>
                 ) : (
                   <span className="absolute -bottom-8 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white text-[9px] font-bold px-2 py-0.5 rounded shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50">
                     Duplicate
                   </span>
                 )}
+              </button>
+
+              {/* Share link / WhatsApp */}
+              <button
+                onClick={() => openShareDialog('share')}
+                disabled={!!opening}
+                className="p-2 hover:bg-white rounded-xl text-slate-500 hover:text-slate-850 transition-all cursor-pointer relative group disabled:opacity-60"
+                title="Share link or WhatsApp"
+              >
+                {opening === 'share' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}
+                <span className="absolute -bottom-8 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white text-[9px] font-bold px-2 py-0.5 rounded shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50">
+                  Share / WhatsApp
+                </span>
+              </button>
+
+              {/* Email */}
+              <button
+                onClick={() => openShareDialog('email')}
+                disabled={!!opening}
+                className="p-2 hover:bg-white rounded-xl text-slate-500 hover:text-slate-850 transition-all cursor-pointer relative group disabled:opacity-60"
+                title="Email to client"
+              >
+                {opening === 'email' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
+                <span className="absolute -bottom-8 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white text-[9px] font-bold px-2 py-0.5 rounded shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50">
+                  Email
+                </span>
               </button>
 
               {/* Print */}
@@ -379,29 +443,6 @@ export default function PreviewPage() {
                 </span>
               </button>
 
-              {/* Share */}
-              <button
-                onClick={() => setModalType('share')}
-                className="p-2 hover:bg-white rounded-xl text-slate-500 hover:text-slate-850 transition-all cursor-pointer relative group"
-                title="Share Document Link"
-              >
-                <Share2 className="w-4 h-4" />
-                <span className="absolute -bottom-8 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white text-[9px] font-bold px-2 py-0.5 rounded shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50">
-                  Share Link
-                </span>
-              </button>
-
-              {/* Email */}
-              <button
-                onClick={() => setModalType('email')}
-                className="p-2 hover:bg-white rounded-xl text-slate-500 hover:text-slate-850 transition-all cursor-pointer relative group"
-                title="Email Client"
-              >
-                <Mail className="w-4 h-4" />
-                <span className="absolute -bottom-8 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white text-[9px] font-bold px-2 py-0.5 rounded shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50">
-                  Email Client
-                </span>
-              </button>
             </div>
 
             {isCustomizationEnabled && (
@@ -478,6 +519,20 @@ export default function PreviewPage() {
         </div>
       </div>
 
+      {saveError && (
+        <div className="w-full bg-rose-50 border-b border-rose-200 print:hidden">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <p className="text-xs font-bold text-rose-700">Not saved: {saveError}</p>
+            <button
+              onClick={() => navigate(`/template-builder/${templateId}`)}
+              className="self-start sm:self-auto px-4 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+            >
+              Edit details
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main mockup canvas section */}
       <div className="flex-1 w-full max-w-[850px] mx-auto p-4 sm:p-8 overflow-x-auto print:p-0 print:m-0 print:max-w-none">
         <div className="min-w-[768px] md:min-w-0 md:w-full">
@@ -485,75 +540,33 @@ export default function PreviewPage() {
         </div>
       </div>
 
-      {/* Share dialog modal */}
-      {modalType === 'share' && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl text-left border border-slate-200 animate-fadeIn">
-            <h3 className="text-lg font-extrabold text-slate-950 mb-2">Share Document</h3>
-            <p className="text-xs text-slate-500 mb-5">Copy the unique sharing URL to send directly to your clients.</p>
-            <div className="flex gap-2 mb-6">
-              <input
-                type="text"
-                readOnly
-                value={window.location.href}
-                className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none"
-              />
-              <button
-                onClick={handleShareCopy}
-                className="px-5 rounded-xl bg-slate-950 text-white text-xs font-bold hover:bg-brand-blue flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                {copiedLink ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                {copiedLink ? 'Copied!' : 'Copy'}
-              </button>
-            </div>
-            <div className="flex justify-end">
-              <button
-                onClick={() => setModalType(null)}
-                className="px-5 py-2 border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-600 rounded-full cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
+      {shareDialog?.type === 'share' && (
+        <ShareModal
+          docId={shareDialog.docId}
+          details={details}
+          client={client}
+          company={company}
+          totals={totals}
+          templateId={templateId}
+          checkAndLogDownload={checkAndLogDownload}
+          onLimit={(msg) => {
+            setShareDialog(null);
+            setLimitExceededError(msg || 'You have reached the monthly download limit for your plan. Please upgrade your subscription.');
+            setShowLimitModal(true);
+          }}
+          onClose={() => setShareDialog(null)}
+        />
       )}
-
-      {/* Email dialog modal */}
-      {modalType === 'email' && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl text-left border border-slate-200 animate-fadeIn">
-            <h3 className="text-lg font-extrabold text-slate-950 mb-2">Email Document</h3>
-            <p className="text-xs text-slate-500 mb-5">Send the generated PDF estimate/invoice directly to client's mail.</p>
-            <form onSubmit={handleEmailSend} className="space-y-4">
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">To Email Address</label>
-                <input
-                  type="email"
-                  required
-                  value={emailAddress}
-                  onChange={(e) => setEmailAddress(e.target.value)}
-                  className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
-                  placeholder="billing@client.com"
-                />
-              </div>
-              <div className="flex justify-end gap-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalType(null)}
-                  className="px-5 py-2 border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-600 rounded-full cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-6 py-2 bg-slate-950 text-white hover:bg-brand-blue text-xs font-bold rounded-full cursor-pointer shadow-sm"
-                >
-                  Send Document
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {shareDialog?.type === 'email' && (
+        <EmailModal
+          docId={shareDialog.docId}
+          user={user}
+          details={details}
+          client={client}
+          company={company}
+          totals={totals}
+          onClose={() => setShareDialog(null)}
+        />
       )}
 
       {/* Limit Exceeded Modal Dialog */}

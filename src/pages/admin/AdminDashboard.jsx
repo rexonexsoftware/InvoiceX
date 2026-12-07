@@ -537,6 +537,9 @@ export default function AdminDashboard() {
       if (res.ok) {
         alert('System configuration updated successfully.');
         fetchAllData();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || 'Could not save the settings.');
       }
     } catch (err) {
       console.error(err);
@@ -1490,6 +1493,73 @@ export default function AdminDashboard() {
                             onChange={(e) => setSystemSettings({ ...systemSettings, email_support_address: e.target.value })}
                             className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
                           />
+                        </div>
+
+                        <div className="pt-4 mt-2 border-t border-slate-100">
+                          <h5 className="text-[11px] font-black text-slate-950 uppercase tracking-widest">Business details for legal pages</h5>
+                          <p className="text-[11px] font-semibold text-slate-500 mt-1">
+                            Shown on the Terms, Privacy, Refund and Contact pages and in the footer. Razorpay checks these pages before turning on live payments, so fill in the address and phone.
+                          </p>
+                          {(!systemSettings.legal_address || !systemSettings.legal_phone) && (
+                            <p className="mt-2 text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2">Address and phone are still empty.</p>
+                          )}
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Registered Business Name</label>
+                          <input
+                            type="text"
+                            value={systemSettings.legal_business_name ?? ''}
+                            onChange={(e) => setSystemSettings({ ...systemSettings, legal_business_name: e.target.value })}
+                            placeholder="e.g. RexoneX Private Limited"
+                            className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Business Address</label>
+                          <textarea
+                            rows={3}
+                            value={systemSettings.legal_address || ''}
+                            onChange={(e) => setSystemSettings({ ...systemSettings, legal_address: e.target.value })}
+                            placeholder="Full postal address"
+                            className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Support Phone</label>
+                          <input
+                            type="text"
+                            value={systemSettings.legal_phone ?? ''}
+                            onChange={(e) => setSystemSettings({ ...systemSettings, legal_phone: e.target.value })}
+                            placeholder="+91 …"
+                            className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">City for Legal Disputes</label>
+                          <input
+                            type="text"
+                            value={systemSettings.legal_city ?? ''}
+                            onChange={(e) => setSystemSettings({ ...systemSettings, legal_city: e.target.value })}
+                            placeholder="e.g. Bengaluru"
+                            className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
+                          />
+                          <p className="text-[10px] text-slate-400 font-semibold mt-1">Used in the Terms: disputes go to courts in this city.</p>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Refund Window (days)</label>
+                          <input
+                            type="number" min="0" max="90"
+                            value={systemSettings.refund_window_days ?? ''}
+                            onChange={(e) => setSystemSettings({ ...systemSettings, refund_window_days: e.target.value })}
+                            placeholder="7"
+                            className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
+                          />
+                          <p className="text-[10px] text-slate-400 font-semibold mt-1">0 means payments are not refundable (except mistakes and where the law requires).</p>
                         </div>
 
                         <div>

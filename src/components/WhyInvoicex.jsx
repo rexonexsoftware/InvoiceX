@@ -5,7 +5,7 @@ export default function WhyInvoicex() {
   const points = [
     {
       title: 'Save Time',
-      description: 'Automate recurring invoices, tax calculations, and reminder emails to focus on growing your business.',
+      description: 'Taxes, totals and amount in words are calculated for you, and your business details fill in automatically on every new document.',
       icon: <Clock className="w-5 h-5 text-brand-blue" />
     },
     {
@@ -15,22 +15,22 @@ export default function WhyInvoicex() {
     },
     {
       title: 'Unlimited Invoices',
-      description: 'Generate as many invoices and estimates as you need, without arbitrary transaction limits or lockouts.',
+      description: 'Create and save as many invoices and quotations as you need on every plan. Plans differ only in downloads and templates.',
       icon: <Heart className="w-5 h-5 text-brand-mint" />
     },
     {
       title: 'Easy PDF Export',
-      description: 'Generate localized, pixel-perfect PDFs formatted to print or share instantly with standard document sizes.',
+      description: 'Download print-ready A4 documents as PDF, image, Word or Excel, ready to email or WhatsApp to your client.',
       icon: <Cpu className="w-5 h-5 text-purple-500" />
     },
     {
-      title: 'Secure Cloud Storage',
-      description: 'Relax knowing that all client accounts, catalogs, and transaction folders are fully encrypted in real-time.',
+      title: 'Saved to Your Account',
+      description: 'Your documents and drafts are stored in your account, not just your browser, and only you can see them.',
       icon: <ShieldCheck className="w-5 h-5 text-emerald-500" />
     },
     {
-      title: 'Works on Desktop & Mobile',
-      description: 'Review billing states, draft quotes on the fly, or download records from any device, anywhere.',
+      title: 'Nothing to Install',
+      description: 'InvoiceX runs in your web browser. Sign in from any computer to open, edit and download your documents.',
       icon: <Smartphone className="w-5 h-5 text-pink-500" />
     }
   ];

@@ -349,6 +349,7 @@ export function DocumentProvider({ children }) {
       gstEnabled: d.gstEnabled,
       paymentTerms: d.paymentTerms,
       status: 'Draft',
+      documentId: `doc-${crypto.randomUUID()}`,
     });
     setNotes(d.notes);
     setTerms(d.terms);
@@ -539,11 +540,13 @@ export function DocumentProvider({ children }) {
   }, []);
 
 
+  // Saves (or updates) a document. Returns { ok, error?, code?, status? }.
   const addDocument = useCallback(async (doc) => {
     const token = localStorage.getItem('invoicex_token');
+    let savedStatus = null;
     if (token) {
       try {
-        await fetch('/api/documents', {
+        const res = await fetch('/api/documents', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -551,22 +554,26 @@ export function DocumentProvider({ children }) {
           },
           body: JSON.stringify(doc)
         });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) return { ok: false, error: data.error || 'Could not save this document.', code: data.code };
+        savedStatus = data.status || null;
       } catch (err) {
         console.error('Error saving document to database:', err);
+        return { ok: false, error: 'Could not reach the server. Your document was not saved.' };
       }
     }
     
     const docMetadata = {
       id: doc.id,
-      title: `${doc.details.docType.charAt(0).toUpperCase() + doc.details.docType.slice(1)} ${doc.details.number} (${doc.client.name})`,
+      title: `${doc.details.docType.charAt(0).toUpperCase() + doc.details.docType.slice(1)} ${doc.details.number} (${doc.client?.name || 'No client'})`,
       type: doc.details.docType,
       number: doc.details.number,
-      clientName: doc.client.name,
+      clientName: doc.client?.name || '',
       amount: totals.grandTotal,
       date: doc.details.date || new Date().toISOString().split('T')[0],
       due_date: doc.details.dueDate || null,
       validity_date: doc.details.validityDate || null,
-      status: doc.details.status || (doc.details.docType === 'invoice' ? 'Issued' : 'Sent'),
+      status: savedStatus || doc.details.status || (doc.details.docType === 'invoice' ? 'Issued' : 'Sent'),
       payment_terms: doc.details.paymentTerms || null,
       converted_from: doc.details.convertedFrom || null,
       gst_enabled: doc.details.gstEnabled ? 1 : 0,
@@ -579,10 +586,68 @@ export function DocumentProvider({ children }) {
     };
 
     setDocuments(prevDocs => {
-      const newDocs = [docMetadata, ...prevDocs.filter(d => d.id !== doc.id)].slice(0, 25);
-      return newDocs;
+      const old = prevDocs.find(d => d.id === doc.id);
+      const rest = prevDocs.filter(d => d.id !== doc.id);
+      // An edited document keeps its place in the list
+      if (old) return prevDocs.map(d => (d.id === doc.id ? { ...docMetadata, created_at: old.created_at } : d));
+      return [docMetadata, ...rest];
     });
+    return { ok: true, status: savedStatus };
   }, [totals]);
+
+  const deleteDocument = useCallback(async (docId) => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return { ok: false, error: 'Please log in again.' };
+    try {
+      const res = await fetch(`/api/documents/${encodeURIComponent(docId)}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { ok: false, error: data.error || 'Could not delete this document.' };
+      setDocuments(prev => prev.filter(d => d.id !== docId));
+      // Don't let the open document bring it back
+      try {
+        const open = JSON.parse(localStorage.getItem('invoicex_draft') || 'null');
+        if (open?.details?.documentId === docId) localStorage.removeItem('invoicex_draft');
+      } catch { /* ignore */ }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Could not reach the server.' };
+    }
+  }, []);
+
+  // Saves the open document to the dashboard (used before every download, so anything
+  // downloaded is always recorded and the numbering moves on). Returns { ok, id, error? }.
+  const saveCurrentDocument = useCallback(async () => {
+    if (!details.number) return { ok: false, error: 'Please give the document a number first.' };
+    let docId = details.documentId;
+    if (!docId) {
+      docId = `doc-${crypto.randomUUID()}`;
+      setDetails(prev => ({ ...prev, documentId: docId }));
+      try {
+        const open = JSON.parse(localStorage.getItem('invoicex_draft') || 'null');
+        if (open?.details) {
+          open.details.documentId = docId;
+          localStorage.setItem('invoicex_draft', JSON.stringify(open));
+        }
+      } catch { /* the id is still kept in memory */ }
+    }
+    const r = await addDocument({
+      id: docId,
+      templateId,
+      company,
+      client,
+      details: { ...details, documentId: docId, status: details.docType === 'quotation' ? 'Sent' : 'Issued' },
+      items,
+      notes,
+      terms,
+      signature,
+      styling,
+      layout
+    });
+    return { ...r, id: docId };
+  }, [details, templateId, company, client, items, notes, terms, signature, styling, layout, addDocument]);
 
   const addDraft = useCallback(async (draft) => {
     const token = localStorage.getItem('invoicex_token');
@@ -761,7 +826,7 @@ export function DocumentProvider({ children }) {
     
     // Also save to drafts list for dashboard
     const listDraft = {
-      id: details.number ? `draft-${details.number}` : `draft-${Date.now()}`,
+      id: details.documentId ? `draft-${details.documentId}` : (details.number ? `draft-${details.number}` : `draft-${Date.now()}`),
       title: `${details.docType === 'invoice' ? 'Invoice' : 'Quotation'} ${details.number || 'Draft'} (${client.name || 'No Client'})`,
       type: details.docType,
       date: new Date().toISOString().split('T')[0],
@@ -947,6 +1012,8 @@ export function DocumentProvider({ children }) {
         register,
         logout,
         addDocument,
+        deleteDocument,
+        saveCurrentDocument,
         addDraft,
         deleteDraft,
         saveCompanyProfile,

@@ -11,8 +11,8 @@ export default function Hero() {
   const [status, setStatus] = useState('Paid');
   const [invoices, setInvoices] = useState([
     { id: 1, client: 'Acme Corp', amount: 45000, status: 'Paid', date: 'June 18' },
-    { id: 2, client: 'Supabase Inc', amount: 89000, status: 'Pending', date: 'June 15' },
-    { id: 3, client: 'Vercel LLC', amount: 125000, status: 'Overdue', date: 'June 02' }
+    { id: 2, client: 'Sunrise Traders', amount: 89000, status: 'Pending', date: 'June 15' },
+    { id: 3, client: 'Kaveri Textiles', amount: 125000, status: 'Overdue', date: 'June 02' }
   ]);
 
   const handleCreateInvoice = (e) => {
@@ -107,19 +107,19 @@ export default function Hero() {
               </Link>
             </div>
 
-            {/* Small Trust Metrics */}
+            {/* What you get (facts about the product, not usage claims) */}
             <div className="grid grid-cols-3 gap-6 pt-10 border-t border-slate-200/60 mt-12">
               <div>
-                <div className="text-2xl font-black text-slate-900 tracking-tight">100k+</div>
-                <div className="text-[10px] font-bold text-slate-450 uppercase mt-1 tracking-wider">Invoices Sent</div>
+                <div className="text-2xl font-black text-slate-900 tracking-tight">₹0</div>
+                <div className="text-[10px] font-bold text-slate-450 uppercase mt-1 tracking-wider">To start, no card</div>
               </div>
               <div>
-                <div className="text-2xl font-black text-slate-900 tracking-tight">₹1.2B+</div>
-                <div className="text-[10px] font-bold text-slate-450 uppercase mt-1 tracking-wider">Billed Yearly</div>
+                <div className="text-2xl font-black text-slate-900 tracking-tight">GST</div>
+                <div className="text-[10px] font-bold text-slate-450 uppercase mt-1 tracking-wider">CGST · SGST · IGST</div>
               </div>
               <div>
-                <div className="text-2xl font-black text-slate-900 tracking-tight">4.9/5</div>
-                <div className="text-[10px] font-bold text-slate-450 uppercase mt-1 tracking-wider">User Rating</div>
+                <div className="text-2xl font-black text-slate-900 tracking-tight">4</div>
+                <div className="text-[10px] font-bold text-slate-450 uppercase mt-1 tracking-wider">Formats: PDF, image, Word, Excel</div>
               </div>
             </div>
           </div>

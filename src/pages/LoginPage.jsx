@@ -18,7 +18,6 @@ export default function LoginPage() {
     sessionStorage.removeItem('invoicex_login_notice');
     return n;
   });
-  const [forgotSent, setForgotSent] = useState(false);
 
   React.useEffect(() => {
     if (user) {
@@ -89,13 +88,7 @@ export default function LoginPage() {
   };
 
   const handleForgotPassword = () => {
-    if (!email) {
-      setError('Please enter your email to reset password.');
-      return;
-    }
-    setForgotSent(true);
-    setError('');
-    setTimeout(() => setForgotSent(false), 5000);
+    navigate('/forgot-password', { state: { email } });
   };
 
   return (
@@ -168,12 +161,6 @@ export default function LoginPage() {
               </div>
             )}
 
-            {forgotSent && (
-              <div className="mb-4 p-3 bg-emerald-50 border border-emerald-100 rounded-xl text-[11px] font-bold text-emerald-600">
-                Reset instructions sent to {email}!
-              </div>
-            )}
-
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Email Address</label>
@@ -197,7 +184,7 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={handleForgotPassword}
-                    className="text-[10px] font-bold text-brand-blue hover:underline"
+                    className="text-[10px] font-bold text-brand-blue hover:underline cursor-pointer"
                   >
                     Forgot Password?
                   </button>

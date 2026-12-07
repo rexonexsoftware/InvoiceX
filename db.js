@@ -73,6 +73,8 @@ async function createTables() {
         email VARCHAR(255) NOT NULL UNIQUE,
         password VARCHAR(255) NOT NULL,
         password_set TINYINT(1) NOT NULL DEFAULT 1,
+        email_verified TINYINT(1) NOT NULL DEFAULT 0,
+        password_changed_at DATETIME NULL,
         role VARCHAR(50) NOT NULL DEFAULT 'user',
         status VARCHAR(50) NOT NULL DEFAULT 'active',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -279,7 +281,7 @@ async function createTables() {
     // 8. Documents Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS documents (
-        id VARCHAR(100) PRIMARY KEY,
+        id VARCHAR(100) NOT NULL,
         user_id INT NOT NULL,
         title VARCHAR(255) NOT NULL,
         type VARCHAR(50) NOT NULL,
@@ -300,6 +302,7 @@ async function createTables() {
         data LONGTEXT NULL,
         templateId VARCHAR(100) NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (user_id, id),
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
@@ -353,7 +356,7 @@ async function createTables() {
     // 9. Drafts Table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS drafts (
-        id VARCHAR(100) PRIMARY KEY,
+        id VARCHAR(100) NOT NULL,
         user_id INT NOT NULL,
         title VARCHAR(255) NOT NULL,
         type VARCHAR(50) NOT NULL,
@@ -362,10 +365,57 @@ async function createTables() {
         data LONGTEXT NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (user_id, id),
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Drafts table checked/created.');
+
+    // Sharing documents with clients (view links, emails with the PDF)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS document_shares (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        document_id VARCHAR(100) NOT NULL,
+        token CHAR(32) NOT NULL,                -- random, unguessable part of the client's link
+        views INT NOT NULL DEFAULT 0,
+        last_viewed_at DATETIME NULL,
+        revoked_at DATETIME NULL,               -- link turned off by the owner
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_document_shares_token (token),
+        INDEX idx_document_shares_doc (user_id, document_id),
+        CONSTRAINT fk_document_shares_doc FOREIGN KEY (user_id, document_id) REFERENCES documents(user_id, id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS document_emails (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        document_id VARCHAR(100) NOT NULL,
+        recipients VARCHAR(1000) NOT NULL,
+        subject VARCHAR(255) NOT NULL,
+        delivered TINYINT(1) NOT NULL DEFAULT 0, -- 0 when email sending is not configured (development)
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_document_emails_user (user_id, created_at),
+        CONSTRAINT fk_document_emails_doc FOREIGN KEY (user_id, document_id) REFERENCES documents(user_id, id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    // Email verification and password reset links (only a hash of each token is stored)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS auth_tokens (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        purpose VARCHAR(20) NOT NULL,
+        token_hash CHAR(64) NOT NULL,
+        expires_at DATETIME NOT NULL,
+        used_at DATETIME NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_auth_tokens_hash (token_hash),
+        INDEX idx_auth_tokens_user (user_id, purpose),
+        CONSTRAINT fk_auth_tokens_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
 
     // 10. Login History Table
     await pool.query(`
@@ -630,7 +680,12 @@ async function createTables() {
         INSERT IGNORE INTO system_settings (settings_key, settings_value) VALUES
         ('email_sender_name', 'InvoiceX Billing System'),
         ('email_support_address', 'support@invoicex.com'),
-        ('maintenance_mode', 'false');
+        ('maintenance_mode', 'false'),
+        ('legal_business_name', 'RexoneX Private Limited'),
+        ('legal_address', ''),
+        ('legal_phone', ''),
+        ('legal_city', ''),
+        ('refund_window_days', '7');
       `);
       console.log('Default system settings seeded.');
     }
@@ -683,6 +738,8 @@ const MIGRATION_FILES = [
   'migrations/2026-12-06_security_payments.sql',
   'migrations/2026-12-06_account_defaults.sql',
   'migrations/2026-12-07_user_extras.sql',
+  'migrations/2026-12-08_email_auth_documents.sql',
+  'migrations/2026-12-08_document_sharing.sql',
 ];
 
 async function verifySchema() {
@@ -706,6 +763,11 @@ async function verifySchema() {
     ['coupons', 'redeem_without_purchase'],
     ['user_extras', 'expires_at'],
     ['coupon_rewards', 'duration_days'],
+    ['users', 'email_verified'],
+    ['users', 'password_changed_at'],
+    ['auth_tokens', 'token_hash'],
+    ['document_shares', 'token'],
+    ['document_emails', 'recipients'],
   ];
   const requiredIndexes = [
     ['template_versions', 'uq_template_version'],
@@ -721,7 +783,16 @@ async function verifySchema() {
   const colSet = new Set(cols.map(r => `${r.t}.${r.c}`));
   const idxSet = new Set(idx.map(r => `${r.t}.${r.i}`));
 
+  // Documents and drafts must be keyed per customer (user_id, id)
+  const [pk] = await pool.query(
+    `SELECT TABLE_NAME AS t FROM INFORMATION_SCHEMA.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME = 'PRIMARY' AND COLUMN_NAME = 'user_id'
+        AND TABLE_NAME IN ('documents', 'drafts')`
+  );
+  const pkSet = new Set(pk.map(r => r.t));
+
   const missing = [
+    ...['documents', 'drafts'].filter(t => !pkSet.has(t)).map(t => `primary key ${t}(user_id, id)`),
     ...requiredColumns.filter(([t, c]) => !colSet.has(`${t}.${c}`)).map(([t, c]) => `column ${t}.${c}`),
     ...requiredIndexes.filter(([t, i]) => !idxSet.has(`${t}.${i}`)).map(([t, i]) => `index ${t}.${i}`),
   ];

@@ -8,6 +8,10 @@ import path from 'path';
 import crypto from 'crypto';
 import { initDB, getPool } from './db.js';
 import Razorpay from 'razorpay';
+import {
+  sendMail, appLink, verifyEmailMail, resetPasswordMail, passwordChangedMail, receiptMail, refundMail,
+  ticketReplyMail, newTicketMail, documentMail, mailEnabled,
+} from './mailer.js';
 
 dotenv.config();
 
@@ -111,6 +115,116 @@ setInterval(() => {
   for (const [k, v] of authAttempts) if (v.resetAt <= now) authAttempts.delete(k);
 }, AUTH_WINDOW_MS).unref();
 
+// Counts every request (not just failures), for endpoints that send email
+function makeLimiter({ windowMs, max, key }) {
+  const hits = new Map();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of hits) if (v.resetAt <= now) hits.delete(k);
+  }, windowMs).unref();
+  return (req, res, next) => {
+    const k = key(req);
+    const now = Date.now();
+    const cur = hits.get(k);
+    if (cur && cur.resetAt > now) {
+      if (cur.count >= max) {
+        return res.status(429).json({ error: `Too many requests. Please try again in ${Math.ceil((cur.resetAt - now) / 60000)} minute(s).` });
+      }
+      cur.count += 1;
+    } else {
+      hits.set(k, { count: 1, resetAt: now + windowMs });
+    }
+    next();
+  };
+}
+const emailIpLimit = makeLimiter({ windowMs: 60 * 60 * 1000, max: 20, key: req => `${clientIp(req)}|${req.path}` });
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PASSWORD_RULE = 'Password must be 8 to 128 characters.';
+const validPassword = (p) => typeof p === 'string' && p.length >= 8 && p.length <= 128;
+
+// ---------- Email helpers ----------
+async function getSettings(keys) {
+  const [rows] = await getPool().query('SELECT settings_key, settings_value FROM system_settings WHERE settings_key IN (?)', [keys]);
+  return Object.fromEntries(rows.map(r => [r.settings_key, r.settings_value]));
+}
+
+async function mailSettings() {
+  const s = await getSettings(['email_sender_name', 'email_support_address']);
+  return { ...s, brand: s.email_sender_name || 'InvoiceX' };
+}
+
+// Never let an email problem break the request that triggered it
+async function deliver(to, mail) {
+  try {
+    const settings = await mailSettings();
+    const built = typeof mail === 'function' ? mail(settings) : mail;
+    await sendMail({ to, subject: built.subject, html: built.html, settings });
+    return true;
+  } catch (err) {
+    console.error(`Email to ${to} failed:`, err.message);
+    return false;
+  }
+}
+
+const sha256 = (v) => crypto.createHash('sha256').update(v).digest('hex');
+const TOKEN_TTL_MIN = { verify_email: 48 * 60, reset_password: 60 };
+
+// Creates a one-time link token; only its hash is stored. Older unused tokens for the same purpose stop working.
+async function issueAuthToken(userId, purpose) {
+  const raw = crypto.randomBytes(32).toString('hex');
+  const pool = getPool();
+  await pool.query('UPDATE auth_tokens SET used_at = NOW() WHERE user_id = ? AND purpose = ? AND used_at IS NULL', [userId, purpose]);
+  await pool.query(
+    'INSERT INTO auth_tokens (user_id, purpose, token_hash, expires_at) VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE))',
+    [userId, purpose, sha256(raw), TOKEN_TTL_MIN[purpose]]
+  );
+  return raw;
+}
+
+// At most one email per minute and five per hour, per account and purpose
+async function emailThrottled(userId, purpose) {
+  const [[r]] = await getPool().query(
+    `SELECT SUM(created_at > DATE_SUB(NOW(), INTERVAL 1 MINUTE)) AS lastMin,
+            SUM(created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)) AS lastHour
+       FROM auth_tokens WHERE user_id = ? AND purpose = ?`, [userId, purpose]
+  );
+  return Number(r.lastMin) > 0 || Number(r.lastHour) >= 5;
+}
+
+async function sendVerificationEmail(user) {
+  const token = await issueAuthToken(user.id, 'verify_email');
+  return deliver(user.email, (st) => verifyEmailMail({ name: user.name, brand: st.brand, url: appLink('verify-email', { token }) }));
+}
+
+// Returns the token row if it's valid (unused, not expired, right purpose)
+async function findAuthToken(raw, purpose) {
+  if (typeof raw !== 'string' || !/^[a-f0-9]{64}$/.test(raw)) return null;
+  const [[row]] = await getPool().query(
+    `SELECT t.*, u.email, u.name, u.status FROM auth_tokens t JOIN users u ON u.id = t.user_id
+      WHERE t.token_hash = ? AND t.purpose = ? AND t.used_at IS NULL AND t.expires_at > NOW()`,
+    [sha256(raw), purpose]
+  );
+  return row || null;
+}
+
+function signUserToken(user) {
+  return jwt.sign({ id: user.id, name: user.name, email: user.email, role: user.role, status: user.status }, JWT_SECRET, { expiresIn: '7d' });
+}
+
+function publicUser(u) {
+  return { id: u.id, name: u.name, email: u.email, role: u.role, status: u.status, email_verified: !!u.email_verified };
+}
+
+// Purchases and code redemption need a confirmed email (stops throwaway accounts farming codes)
+function requireVerifiedEmail(req, res, next) {
+  if (req.user.email_verified || req.user.role === 'superadmin') return next();
+  return res.status(403).json({
+    code: 'EMAIL_NOT_VERIFIED',
+    error: `Please confirm your email address first. We sent a link to ${req.user.email}; you can send it again from your Account page.`,
+  });
+}
+
 // Middleware to authenticate JWT tokens.
 // The token only proves identity; role and status are re-read from the DB on every
 // request so deactivation and role changes take effect immediately.
@@ -129,16 +243,23 @@ function authenticateToken(req, res, next) {
     }
     try {
       const [rows] = await getPool().query(
-        'SELECT id, name, email, role, status FROM users WHERE id = ?',
+        'SELECT id, name, email, role, status, email_verified, password_changed_at FROM users WHERE id = ?',
         [decoded.id]
       );
       if (rows.length === 0) {
         return res.status(401).json({ error: 'Account no longer exists.', code: 'SESSION_EXPIRED' });
       }
+      // Changing or resetting the password signs out sessions started before it
+      const changedAt = rows[0].password_changed_at ? Math.floor(new Date(rows[0].password_changed_at).getTime() / 1000) : 0;
+      if (changedAt && decoded.iat < changedAt) {
+        return res.status(401).json({ error: 'Your password was changed. Please log in again.', code: 'SESSION_EXPIRED' });
+      }
+      delete rows[0].password_changed_at;
+      rows[0].email_verified = !!rows[0].email_verified;
       if (rows[0].status !== 'active') {
         return res.status(403).json({ error: 'Your account has been deactivated. Please contact support.' });
       }
-      req.user = rows[0]; // { id, name, email, role, status }
+      req.user = rows[0]; // { id, name, email, role, status, email_verified }
       next();
     } catch (dbErr) {
       console.error('Auth lookup failed:', dbErr);
@@ -516,10 +637,18 @@ app.get('/api/health', (req, res) => {
 
 // User Registration API
 app.post('/api/register', authRateLimit, async (req, res) => {
-  const { name, email, password } = req.body;
+  const { name } = req.body;
+  const email = String(req.body.email || '').trim();
+  const password = req.body.password;
 
   if (!email || !password) {
     return res.status(400).json({ error: 'Email and password are required.' });
+  }
+  if (!EMAIL_RE.test(email) || email.length > 255) {
+    return res.status(400).json({ error: 'Please enter a valid email address.' });
+  }
+  if (!validPassword(password)) {
+    return res.status(400).json({ error: PASSWORD_RULE });
   }
 
   const pool = getPool();
@@ -566,13 +695,10 @@ app.post('/api/register', authRateLimit, async (req, res) => {
       [userId, ip, ua]
     );
 
-    // Sign token
-    const token = jwt.sign({ id: userId, name: name || email.split('@')[0], email, role: 'user', status: 'active' }, JWT_SECRET, { expiresIn: '7d' });
+    const newUser = { id: userId, name: name || email.split('@')[0], email, role: 'user', status: 'active', email_verified: 0 };
+    await sendVerificationEmail(newUser);
 
-    res.status(201).json({
-      token,
-      user: { id: userId, name: name || email.split('@')[0], email, role: 'user', status: 'active' }
-    });
+    res.status(201).json({ token: signUserToken(newUser), user: publicUser(newUser) });
   } catch (err) {
     console.error('Error during registration:', err);
     res.status(500).json({ error: 'Internal server error during registration.' });
@@ -617,13 +743,7 @@ app.post('/api/login', authRateLimit, async (req, res) => {
       [user.id, ip, ua]
     );
 
-    // Sign token
-    const token = jwt.sign({ id: user.id, name: user.name, email: user.email, role: user.role, status: user.status }, JWT_SECRET, { expiresIn: '7d' });
-
-    res.json({
-      token,
-      user: { id: user.id, name: user.name, email: user.email, role: user.role, status: user.status }
-    });
+    res.json({ token: signUserToken(user), user: publicUser(user) });
   } catch (err) {
     console.error('Error during login:', err);
     res.status(500).json({ error: 'Internal server error during login.' });
@@ -660,8 +780,9 @@ app.post('/api/login-google', authRateLimit, async (req, res) => {
       const salt = await bcrypt.genSalt(10);
       const hashedPassword = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), salt);
 
+      // Google has already confirmed this email address
       const [result] = await pool.query(
-        'INSERT INTO users (name, email, password, password_set) VALUES (?, ?, ?, 0)',
+        'INSERT INTO users (name, email, password, password_set, email_verified) VALUES (?, ?, ?, 0, 1)',
         [name, email, hashedPassword]
       );
 
@@ -682,14 +803,24 @@ app.post('/api/login-google', authRateLimit, async (req, res) => {
         );
       }
 
-      user = { id: userId, name, email, role: 'user', status: 'active' };
+      user = { id: userId, name, email, role: 'user', status: 'active', email_verified: 1 };
       console.log(`Google user "${email}" auto-registered successfully.`);
     } else {
       const dbUser = users[0];
       if (dbUser.status !== 'active') {
         return res.status(403).json({ error: 'Your account has been deactivated. Please contact support.' });
       }
-      user = { id: dbUser.id, name: dbUser.name, email: dbUser.email, role: dbUser.role, status: dbUser.status };
+      if (!dbUser.email_verified) {
+        // Google proves this person owns the email. The unconfirmed account's password may have been
+        // set by someone else who signed up with this address, so it is cleared and their sessions end.
+        const junk = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), await bcrypt.genSalt(10));
+        await pool.query(
+          'UPDATE users SET email_verified = 1, password = ?, password_set = 0, password_changed_at = DATE_SUB(NOW(), INTERVAL 1 SECOND) WHERE id = ?',
+          [junk, dbUser.id]
+        );
+        dbUser.email_verified = 1;
+      }
+      user = dbUser;
     }
 
     // Log login history
@@ -700,13 +831,114 @@ app.post('/api/login-google', authRateLimit, async (req, res) => {
       [user.id, ip, ua]
     );
 
-    // Sign local JWT token
-    const token = jwt.sign({ id: user.id, name: user.name, email: user.email, role: user.role, status: user.status }, JWT_SECRET, { expiresIn: '7d' });
-
-    res.json({ token, user });
+    res.json({ token: signUserToken(user), user: publicUser(user) });
   } catch (err) {
     console.error('Google login error:', err);
     res.status(500).json({ error: 'Internal server error during Google Sign In.' });
+  }
+});
+
+// ---------- Password reset & email verification ----------
+
+// Always answers the same way, so it can't be used to find out who has an account
+app.post('/api/auth/forgot-password', emailIpLimit, async (req, res) => {
+  const email = String(req.body?.email || '').trim();
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
+  const reply = { success: true, message: `If an account exists for ${email}, we've sent a link to reset the password. It expires in 1 hour.` };
+  try {
+    const [[user]] = await getPool().query('SELECT id, name, email, status, password_set FROM users WHERE email = ?', [email]);
+    if (!user || user.status !== 'active' || await emailThrottled(user.id, 'reset_password')) return res.json(reply);
+    const token = await issueAuthToken(user.id, 'reset_password');
+    await deliver(user.email, (st) => resetPasswordMail({
+      name: user.name, brand: st.brand, hasPassword: !!user.password_set, url: appLink('reset-password', { token }),
+    }));
+    res.json(reply);
+  } catch (err) {
+    console.error('Forgot password error:', err);
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  }
+});
+
+// Lets the reset page say early if the link is no longer valid
+app.get('/api/auth/reset-password/check', async (req, res) => {
+  const row = await findAuthToken(String(req.query.token || ''), 'reset_password').catch(() => null);
+  if (!row || row.status !== 'active') return res.status(400).json({ valid: false, error: 'This link has expired or was already used. Please ask for a new one.' });
+  res.json({ valid: true, email: row.email });
+});
+
+app.post('/api/auth/reset-password', authRateLimit, async (req, res) => {
+  const { token, password } = req.body || {};
+  if (!validPassword(password)) return res.status(400).json({ error: PASSWORD_RULE });
+  const conn = await getPool().getConnection();
+  try {
+    await conn.beginTransaction();
+    const row = await findAuthToken(token, 'reset_password');
+    if (!row || row.status !== 'active') {
+      await conn.rollback();
+      return res.status(400).json({ error: 'This link has expired or was already used. Please ask for a new one.' });
+    }
+    // Mark used first; if another request already used it, stop
+    const [used] = await conn.query('UPDATE auth_tokens SET used_at = NOW() WHERE id = ? AND used_at IS NULL', [row.id]);
+    if (used.affectedRows === 0) {
+      await conn.rollback();
+      return res.status(400).json({ error: 'This link was already used. Please ask for a new one.' });
+    }
+    const hash = await bcrypt.hash(password, await bcrypt.genSalt(10));
+    // Opening the emailed link also proves the email address
+    await conn.query(
+      'UPDATE users SET password = ?, password_set = 1, email_verified = 1, password_changed_at = NOW() WHERE id = ?',
+      [hash, row.user_id]
+    );
+    await conn.query("UPDATE auth_tokens SET used_at = NOW() WHERE user_id = ? AND purpose = 'reset_password' AND used_at IS NULL", [row.user_id]);
+    await conn.commit();
+    await logAudit(row.user_id, 'PASSWORD_RESET', 'Password reset via emailed link');
+    await deliver(row.email, (st) => passwordChangedMail({ name: row.name, brand: st.brand, supportEmail: st.email_support_address }));
+    res.json({ success: true, message: 'Your password has been changed. Please log in with your new password.' });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    console.error('Reset password error:', err);
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  } finally {
+    conn.release();
+  }
+});
+
+// The link can be opened on any device, so no login is needed
+app.post('/api/auth/verify-email', authRateLimit, async (req, res) => {
+  try {
+    const row = await findAuthToken(req.body?.token, 'verify_email');
+    if (!row) return res.status(400).json({ error: 'This link has expired or was already used. You can send a new one from your Account page.' });
+    await getPool().query('UPDATE auth_tokens SET used_at = NOW() WHERE id = ?', [row.id]);
+    await getPool().query('UPDATE users SET email_verified = 1 WHERE id = ?', [row.user_id]);
+    res.json({ success: true, message: 'Thanks! Your email address is confirmed.', email: row.email });
+  } catch (err) {
+    console.error('Verify email error:', err);
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  }
+});
+
+app.post('/api/auth/resend-verification', authenticateToken, emailIpLimit, async (req, res) => {
+  try {
+    if (req.user.email_verified) return res.json({ success: true, alreadyVerified: true, message: 'Your email is already confirmed.' });
+    if (await emailThrottled(req.user.id, 'verify_email')) {
+      return res.status(429).json({ error: 'We just sent a link. Please wait a minute (and check your spam folder) before asking again.' });
+    }
+    await sendVerificationEmail(req.user);
+    res.json({ success: true, message: `We've sent a new link to ${req.user.email}.` });
+  } catch (err) {
+    console.error('Resend verification error:', err);
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  }
+});
+
+// Public business details for the legal, contact and footer sections
+const PUBLIC_SETTINGS = ['email_sender_name', 'email_support_address', 'legal_business_name', 'legal_address', 'legal_phone', 'legal_city', 'refund_window_days'];
+app.get('/api/site-info', async (req, res) => {
+  try {
+    res.json(await getSettings(PUBLIC_SETTINGS));
+  } catch (err) {
+    console.error('Site info error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
@@ -919,7 +1151,7 @@ app.get('/api/account/next-number', authenticateToken, async (req, res) => {
 app.get('/api/account', authenticateToken, async (req, res) => {
   const pool = getPool();
   try {
-    const [[u]] = await pool.query('SELECT id, name, email, role, status, password_set, created_at FROM users WHERE id = ?', [req.user.id]);
+    const [[u]] = await pool.query('SELECT id, name, email, role, status, password_set, email_verified, created_at FROM users WHERE id = ?', [req.user.id]);
     const plan = await getEffectiveSubscription(req.user.id);
     const [[dl]] = await pool.query(
       'SELECT COUNT(*) AS c FROM download_logs WHERE user_id = ? AND downloaded_at > DATE_SUB(NOW(), INTERVAL 30 DAY)', [req.user.id]
@@ -940,7 +1172,7 @@ app.get('/api/account', authenticateToken, async (req, res) => {
     const limit = Number(plan?.download_limit ?? 0);
 
     res.json({
-      user: { id: u.id, name: u.name, email: u.email, role: u.role, created_at: u.created_at, password_set: !!u.password_set },
+      user: { id: u.id, name: u.name, email: u.email, role: u.role, created_at: u.created_at, password_set: !!u.password_set, email_verified: !!u.email_verified },
       plan: plan && {
         id: plan.id, name: plan.name, key_name: plan.key_name, tier, price: Number(plan.price),
         download_limit: limit, storage_limit_mb: plan.storage_limit_mb,
@@ -981,7 +1213,7 @@ app.put('/api/account', authenticateToken, async (req, res) => {
 
 app.post('/api/account/password', authenticateToken, authRateLimit, async (req, res) => {
   const { currentPassword, newPassword } = req.body || {};
-  if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128) {
+  if (!validPassword(newPassword)) {
     return res.status(400).json({ error: 'The new password must be 8 to 128 characters.' });
   }
   try {
@@ -995,8 +1227,11 @@ app.post('/api/account/password', authenticateToken, authRateLimit, async (req, 
       }
     }
     const hash = await bcrypt.hash(newPassword, await bcrypt.genSalt(10));
-    await pool.query('UPDATE users SET password = ?, password_set = 1 WHERE id = ?', [hash, req.user.id]);
-    res.json({ success: true, message: 'Password updated.' });
+    // Other devices are signed out; this one gets a fresh session
+    await pool.query('UPDATE users SET password = ?, password_set = 1, password_changed_at = NOW() WHERE id = ?', [hash, req.user.id]);
+    await logAudit(req.user.id, 'PASSWORD_CHANGE', 'Password changed from the Account page');
+    await deliver(req.user.email, (st) => passwordChangedMail({ name: req.user.name, brand: st.brand, supportEmail: st.email_support_address }));
+    res.json({ success: true, message: 'Password updated. Other devices have been signed out.', token: signUserToken(req.user) });
   } catch (err) {
     console.error('Password change error:', err);
     res.status(500).json({ error: 'Internal server error changing password.' });
@@ -1004,7 +1239,7 @@ app.post('/api/account/password', authenticateToken, authRateLimit, async (req, 
 });
 
 // Redeem a gift code (a promo code that gives extras without buying a plan)
-app.post('/api/account/redeem-code', authenticateToken, authRateLimit, async (req, res) => {
+app.post('/api/account/redeem-code', authenticateToken, requireVerifiedEmail, authRateLimit, async (req, res) => {
   const code = String(req.body?.code || '').trim();
   if (!code) return res.status(400).json({ error: 'Enter a code.' });
   const conn = await getPool().getConnection();
@@ -1073,12 +1308,22 @@ app.get('/api/documents', authenticateToken, async (req, res) => {
 });
 
 // Save or Update a finalized Document
+const DOC_STATUSES = {
+  invoice: ['Issued', 'Paid', 'Partially Paid', 'Overdue', 'Cancelled'],
+  quotation: ['Sent', 'Accepted', 'Rejected', 'Expired', 'Converted'],
+};
+
 app.post('/api/documents', authenticateToken, async (req, res) => {
   const fullDoc = req.body;
   const { id, templateId, company, client, details, items } = fullDoc;
 
-  if (!id || !details || !details.number || !client || !client.name) {
+  if (!id || !details || !details.number) {
     return res.status(400).json({ error: 'Missing required document fields.' });
+  }
+  // A document can be downloaded before the client is filled in; it is still recorded
+  const clientName = String(client?.name || '').trim();
+  if (typeof id !== 'string' || id.length > 100) {
+    return res.status(400).json({ error: 'Invalid document id.' });
   }
 
   try {
@@ -1097,11 +1342,34 @@ app.post('/api/documents', authenticateToken, async (req, res) => {
 
   const { totals: officialTotals, items: officialItems } = calculated;
   const docAmount = officialTotals.grandTotal;
-  const docType = details.docType || 'invoice';
-  
-  const status = details.status || (docType === 'invoice' ? 'Issued' : 'Sent');
+  const docType = details.docType === 'quotation' ? 'quotation' : 'invoice';
+  const number = String(details.number).trim();
+
+  const pool = getPool();
+
+  // Editing keeps the status set on the dashboard (e.g. Paid) and the conversion link
+  let existing = null;
+  try {
+    [[existing]] = await pool.query('SELECT status, converted_from FROM documents WHERE user_id = ? AND id = ?', [req.user.id, id]);
+    const [[clash]] = await pool.query(
+      'SELECT id FROM documents WHERE user_id = ? AND type = ? AND TRIM(number) = ? AND id <> ? LIMIT 1',
+      [req.user.id, docType, number, id]
+    );
+    if (clash) {
+      return res.status(409).json({
+        code: 'DUPLICATE_NUMBER',
+        error: `${docType === 'quotation' ? 'Quotation' : 'Invoice'} number ${number} is already used. Change the number, or open the existing one from your dashboard to edit it.`,
+      });
+    }
+  } catch (err) {
+    console.error('Document lookup error:', err);
+    return res.status(500).json({ error: 'Internal server error saving document.' });
+  }
+
+  const status = existing ? existing.status : (DOC_STATUSES[docType].includes(details.status) ? details.status : DOC_STATUSES[docType][0]);
+  details.status = status;
   const paymentTerms = details.paymentTerms || null;
-  const convertedFrom = details.convertedFrom || null;
+  const convertedFrom = existing ? existing.converted_from : (details.convertedFrom || null);
   const gstEnabled = details.gstEnabled ? 1 : 0;
   const placeOfSupply = details.placeOfSupply || null;
   const validityDate = details.validityDate || null;
@@ -1109,11 +1377,10 @@ app.post('/api/documents', authenticateToken, async (req, res) => {
 
   const finalDocData = {
     ...fullDoc,
+    details: { ...details, number, documentId: id },
     items: officialItems,
     totals: officialTotals
   };
-
-  const pool = getPool();
 
   try {
     await pool.query(`
@@ -1145,10 +1412,10 @@ app.post('/api/documents', authenticateToken, async (req, res) => {
     `, [
       id,
       req.user.id,
-      `${docType.charAt(0).toUpperCase() + docType.slice(1)} ${details.number} (${client.name})`,
+      `${docType.charAt(0).toUpperCase() + docType.slice(1)} ${number} (${clientName || 'No client'})`,
       docType,
-      details.number,
-      client.name,
+      number,
+      clientName,
       docAmount,
       details.date || new Date().toISOString().split('T')[0],
       dueDate,
@@ -1165,17 +1432,239 @@ app.post('/api/documents', authenticateToken, async (req, res) => {
       templateId
     ]);
 
-    await advanceNumberIfUsed(req.user.id, docType, details.number);
+    if (!existing) await advanceNumberIfUsed(req.user.id, docType, number);
 
-    res.json({ 
-      success: true, 
-      message: 'Document saved successfully.',
+    res.json({
+      success: true,
+      message: existing ? 'Document updated.' : 'Document saved successfully.',
+      created: !existing,
+      status,
       amount: docAmount,
       totals: officialTotals
     });
   } catch (err) {
     console.error('Error saving document:', err);
     res.status(500).json({ error: 'Internal server error saving document.' });
+  }
+});
+
+// Delete a saved document (only the owner's). Download history is kept, so plan limits are unaffected.
+app.delete('/api/documents/:id', authenticateToken, async (req, res) => {
+  try {
+    const [[doc]] = await getPool().query('SELECT type, number FROM documents WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
+    if (!doc) return res.status(404).json({ error: 'Document not found.' });
+    await getPool().query('DELETE FROM documents WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
+    await logAudit(req.user.id, 'DELETE_DOCUMENT', `Deleted ${doc.type} ${doc.number}`);
+    res.json({ success: true, message: 'Document deleted.' });
+  } catch (err) {
+    console.error('Error deleting document:', err);
+    res.status(500).json({ error: 'Internal server error deleting document.' });
+  }
+});
+
+// ---------- Sharing documents with clients ----------
+const DOC_LABEL = (type) => (type === 'quotation' ? 'Quotation' : 'Invoice');
+const shareUrl = (token) => appLink(`view/${token}`);
+const SHARE_TOKEN_RE = /^[a-f0-9]{32}$/;
+
+async function getOwnDocument(userId, docId) {
+  const [[doc]] = await getPool().query(
+    'SELECT id, type, number, clientName, amount, templateId, data FROM documents WHERE user_id = ? AND id = ?', [userId, docId]
+  );
+  return doc || null;
+}
+
+async function activeShare(userId, docId) {
+  const [[row]] = await getPool().query(
+    'SELECT token, views, last_viewed_at, created_at FROM document_shares WHERE user_id = ? AND document_id = ? AND revoked_at IS NULL ORDER BY id DESC LIMIT 1',
+    [userId, docId]
+  );
+  return row || null;
+}
+
+async function ensureShare(userId, docId) {
+  const existing = await activeShare(userId, docId);
+  if (existing) return existing;
+  const token = crypto.randomBytes(16).toString('hex');
+  await getPool().query('INSERT INTO document_shares (user_id, document_id, token) VALUES (?, ?, ?)', [userId, docId, token]);
+  return { token, views: 0, last_viewed_at: null, created_at: new Date() };
+}
+
+const shareJson = (sh) => (sh ? { url: shareUrl(sh.token), views: sh.views, last_viewed_at: sh.last_viewed_at, created_at: sh.created_at } : null);
+
+// Sharing status for a document: its link (if any) and recent emails
+app.get('/api/documents/:id/share', authenticateToken, async (req, res) => {
+  try {
+    if (!(await getOwnDocument(req.user.id, req.params.id))) return res.status(404).json({ error: 'Document not found.' });
+    const [emails] = await getPool().query(
+      'SELECT recipients, subject, delivered, created_at FROM document_emails WHERE user_id = ? AND document_id = ? ORDER BY id DESC LIMIT 5',
+      [req.user.id, req.params.id]
+    );
+    res.json({ link: shareJson(await activeShare(req.user.id, req.params.id)), emails, emailEnabled: mailEnabled });
+  } catch (err) {
+    console.error('Share status error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
+// Creates the client link (or returns the existing one)
+app.post('/api/documents/:id/share', authenticateToken, async (req, res) => {
+  try {
+    if (!(await getOwnDocument(req.user.id, req.params.id))) return res.status(404).json({ error: 'Document not found.' });
+    const sh = await ensureShare(req.user.id, req.params.id);
+    res.json({ link: shareJson(sh) });
+  } catch (err) {
+    console.error('Create share error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
+// Turns the link off; anyone who has it can no longer open the document
+app.delete('/api/documents/:id/share', authenticateToken, async (req, res) => {
+  try {
+    await getPool().query(
+      'UPDATE document_shares SET revoked_at = NOW() WHERE user_id = ? AND document_id = ? AND revoked_at IS NULL', [req.user.id, req.params.id]
+    );
+    res.json({ success: true, message: 'Link turned off.' });
+  } catch (err) {
+    console.error('Revoke share error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
+async function findShare(token) {
+  if (!SHARE_TOKEN_RE.test(String(token || ''))) return null;
+  const [[row]] = await getPool().query(
+    `SELECT s.id AS share_id, s.user_id, s.document_id, d.type, d.number, d.amount, d.templateId, d.data,
+            u.role, u.status AS owner_status
+       FROM document_shares s
+       JOIN documents d ON d.user_id = s.user_id AND d.id = s.document_id
+       JOIN users u ON u.id = s.user_id
+      WHERE s.token = ? AND s.revoked_at IS NULL`,
+    [token]
+  );
+  return row && row.owner_status === 'active' ? row : null;
+}
+
+const publicLimit = makeLimiter({ windowMs: 10 * 60 * 1000, max: 120, key: req => `${clientIp(req)}|public` });
+
+// What the client sees when they open the link (no login)
+app.get('/api/public/documents/:token', publicLimit, async (req, res) => {
+  try {
+    const sh = await findShare(req.params.token);
+    if (!sh) return res.status(404).json({ error: 'This link is not valid or has been turned off by the sender.' });
+    // Count views, but not the owner checking their own link
+    if (req.query.preview !== '1') {
+      await getPool().query('UPDATE document_shares SET views = views + 1, last_viewed_at = NOW() WHERE id = ?', [sh.share_id]);
+    }
+    const data = sh.data ? JSON.parse(sh.data) : {};
+    res.json({
+      type: sh.type,
+      number: sh.number,
+      amount: Number(sh.amount),
+      templateId: sh.templateId,
+      document: {
+        templateId: sh.templateId,
+        company: data.company || {},
+        client: data.client || {},
+        details: data.details || {},
+        items: data.items || [],
+        totals: data.totals || {},
+        notes: data.notes || '',
+        terms: data.terms || '',
+        signature: data.signature || '',
+        styling: data.styling || {},
+        layout: data.layout || null,
+      },
+    });
+  } catch (err) {
+    console.error('Public document error:', err);
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  }
+});
+
+// The client downloads the PDF: counts as one of the sender's downloads.
+// If the sender is out of downloads, the client can still view and print.
+app.post('/api/public/documents/:token/download', publicLimit, async (req, res) => {
+  try {
+    const sh = await findShare(req.params.token);
+    if (!sh) return res.status(404).json({ error: 'This link is not valid or has been turned off by the sender.' });
+    const owner = { id: sh.user_id, role: sh.role };
+    const r = await consumeDownload(owner, sh.document_id, 'client-pdf', sh.templateId);
+    if (!r.ok) return res.status(403).json({ error: 'Downloading is not available for this document right now. You can still print it or save it as PDF from the print window.' });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Public download error:', err);
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  }
+});
+
+const EMAILS_PER_DAY = 50;
+const MAX_PDF_BYTES = 6 * 1024 * 1024;
+
+// Emails the document to the client with the PDF attached (and a link to view it online)
+app.post('/api/documents/:id/email', authenticateToken, requireVerifiedEmail, async (req, res) => {
+  const { subject, message, pdfBase64, includeLink } = req.body || {};
+  const parseList = (v) => (Array.isArray(v) ? v : String(v || '').split(/[,;\s]+/)).map(x => String(x).trim()).filter(Boolean);
+  const to = parseList(req.body?.to);
+  const cc = parseList(req.body?.cc);
+  if (to.length === 0) return res.status(400).json({ error: "Enter your client's email address." });
+  if (to.length + cc.length > 5) return res.status(400).json({ error: 'You can send to at most 5 addresses at a time.' });
+  const bad = [...to, ...cc].find(e => !EMAIL_RE.test(e) || e.length > 254);
+  if (bad) return res.status(400).json({ error: `"${bad}" is not a valid email address.` });
+  const subj = String(subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+  if (!subj) return res.status(400).json({ error: 'Enter a subject.' });
+  const body = String(message || '').trim().slice(0, 5000);
+  if (typeof pdfBase64 !== 'string' || !pdfBase64) return res.status(400).json({ error: 'The PDF is missing. Please try again.' });
+  const pdf = Buffer.from(pdfBase64, 'base64');
+  if (pdf.length > MAX_PDF_BYTES) return res.status(400).json({ error: 'The PDF is too large to email (over 6 MB).' });
+  if (pdf.subarray(0, 5).toString() !== '%PDF-') return res.status(400).json({ error: 'The attachment is not a PDF.' });
+  if (!mailEnabled && IS_PROD) return res.status(503).json({ error: 'Email sending is not set up on this server yet. Please contact support.' });
+
+  try {
+    const pool = getPool();
+    const doc = await getOwnDocument(req.user.id, req.params.id);
+    if (!doc) return res.status(404).json({ error: 'Save the document first.' });
+
+    // Protects the sending reputation of the service: a daily cap per customer
+    const [[{ c }]] = await pool.query(
+      'SELECT COUNT(*) AS c FROM document_emails WHERE user_id = ? AND created_at > DATE_SUB(NOW(), INTERVAL 1 DAY)', [req.user.id]
+    );
+    if (c >= EMAILS_PER_DAY) return res.status(429).json({ error: `You can send up to ${EMAILS_PER_DAY} emails a day. Please try again tomorrow.` });
+
+    // Sending the PDF counts as one download on the plan
+    const used = await consumeDownload(req.user, doc.id, 'email', doc.templateId);
+    if (!used.ok) return res.status(used.status).json(used.body);
+
+    const data = doc.data ? JSON.parse(doc.data) : {};
+    const businessName = String(data.company?.name || req.user.name || 'InvoiceX').trim();
+    const label = `${DOC_LABEL(doc.type)} ${doc.number}`;
+    const link = includeLink ? shareUrl((await ensureShare(req.user.id, doc.id)).token) : null;
+    const st = await mailSettings();
+    const mail = documentMail({ businessName, message: body || `Please find ${label} attached.`, viewUrl: link, docLabel: label, poweredBy: st.brand });
+    const filename = `${String(doc.number).replace(/[^a-z0-9._-]+/gi, '_') || 'document'}.pdf`;
+
+    const result = await sendMail({
+      to: to.join(', '), cc: cc.length ? cc.join(', ') : undefined, subject: subj, html: mail.html, settings: st,
+      fromName: `${businessName} via ${st.brand}`.slice(0, 80),
+      replyTo: req.user.email,
+      attachments: [{ filename, content: pdf, contentType: 'application/pdf' }],
+    });
+    await pool.query(
+      'INSERT INTO document_emails (user_id, document_id, recipients, subject, delivered) VALUES (?, ?, ?, ?, ?)',
+      [req.user.id, doc.id, [...to, ...cc].join(', ').slice(0, 1000), subj, result.delivered ? 1 : 0]
+    );
+    await logAudit(req.user.id, 'EMAIL_DOCUMENT', `Emailed ${label} to ${to.join(', ')}`);
+    res.json({
+      success: true,
+      delivered: !!result.delivered,
+      message: result.delivered
+        ? `Sent to ${to.join(', ')}. Replies will come to ${req.user.email}.`
+        : 'Email sending is not set up on this server yet, so nothing was sent. (Development: the email was saved to the .dev-mailbox folder.)',
+    });
+  } catch (err) {
+    console.error('Email document error:', err);
+    res.status(502).json({ error: 'The email could not be sent. Please check the address and try again.' });
   }
 });
 
@@ -1305,7 +1794,7 @@ app.post('/api/documents/convert/:quotationId', authenticateToken, async (req, r
     invoiceData.totals = calculated.totals;
     invoiceData.items = calculated.items;
 
-    await pool.query('UPDATE documents SET status = "Converted" WHERE id = ?', [quotationId]);
+    await pool.query('UPDATE documents SET status = "Converted" WHERE id = ? AND user_id = ?', [quotationId, req.user.id]);
 
     const draftId = `draft-${invoiceNumber}`;
     const serializedData = JSON.stringify(invoiceData);
@@ -1354,6 +1843,9 @@ app.patch('/api/documents/:id/status', authenticateToken, async (req, res) => {
   const { status } = req.body;
   const pool = getPool();
   try {
+    const [[doc]] = await pool.query('SELECT type FROM documents WHERE id = ? AND user_id = ?', [id, req.user.id]);
+    if (!doc) return res.status(404).json({ error: 'Document not found.' });
+    if (!(DOC_STATUSES[doc.type] || []).includes(status)) return res.status(400).json({ error: 'Invalid status.' });
     const [docs] = await pool.query('SELECT data FROM documents WHERE id = ? AND user_id = ?', [id, req.user.id]);
     if (docs.length > 0 && docs[0].data) {
       const docData = JSON.parse(docs[0].data);
@@ -1520,71 +2012,59 @@ app.get('/api/subscriptions/active', authenticateToken, async (req, res) => {
 });
 
 // Check download quota (and template access) and log download
+// Uses one download from the plan (or an extra-download pack) and logs it.
+// Returns { ok: true, count, limit } or { ok: false, status, body }.
+async function consumeDownload(user, documentId, format, templateId) {
+  const pool = getPool();
+  // Fall back to the saved document/draft's template if none was given
+  if (!templateId) {
+    const [docRows] = await pool.query(
+      `SELECT templateId FROM documents WHERE id = ? AND user_id = ?
+       UNION ALL
+       SELECT templateId FROM drafts WHERE id = ? AND user_id = ?`,
+      [documentId, user.id, documentId, user.id]
+    );
+    templateId = docRows[0]?.templateId;
+  }
+  try {
+    await assertTemplateAccess(user, templateId);
+  } catch (err) {
+    if (!err?.status) throw err;
+    return { ok: false, status: err.status, body: { error: err.message, code: 'PLAN_UPGRADE_REQUIRED' } };
+  }
+
+  const plan = await getEffectiveSubscription(user.id);
+  if (!plan) return { ok: false, status: 403, body: { error: 'Access denied: No active subscription plan.' } };
+
+  const log = () => pool.query('INSERT INTO download_logs (user_id, document_id, format) VALUES (?, ?, ?)', [user.id, documentId, format]);
+
+  // Unlimited downloads (-1) and super admins
+  if (Number(plan.download_limit) === -1 || user.role === 'superadmin') {
+    await log();
+    return { ok: true, count: 0, limit: -1 };
+  }
+
+  const [[{ count }]] = await pool.query(
+    'SELECT COUNT(*) AS count FROM download_logs WHERE user_id = ? AND downloaded_at > DATE_SUB(NOW(), INTERVAL 30 DAY)',
+    [user.id]
+  );
+  // Over the plan's limit: use one download from an extra-download pack, if there is one
+  if (count >= plan.download_limit && !(await useExtraDownload(user.id))) {
+    return { ok: false, status: 403, body: { success: false, error: 'Monthly download limit exceeded.', limit: plan.download_limit, count } };
+  }
+  await log();
+  return { ok: true, count: count + 1, limit: plan.download_limit };
+}
+
 app.post('/api/downloads/check-and-log', authenticateToken, async (req, res) => {
-  const { documentId, format } = req.body;
-  let { templateId } = req.body;
+  const { documentId, format, templateId } = req.body;
   if (!documentId || !format || String(format).length > 20) {
     return res.status(400).json({ error: 'documentId and format are required.' });
   }
-
-  const pool = getPool();
   try {
-    // Fall back to the saved document/draft's template if the client didn't send one
-    if (!templateId) {
-      const [docRows] = await pool.query(
-        `SELECT templateId FROM documents WHERE id = ? AND user_id = ?
-         UNION ALL
-         SELECT templateId FROM drafts WHERE id = ? AND user_id = ?`,
-        [documentId, req.user.id, documentId, req.user.id]
-      );
-      templateId = docRows[0]?.templateId;
-    }
-    try {
-      await assertTemplateAccess(req.user, templateId);
-    } catch (err) {
-      return sendAccessError(res, err);
-    }
-
-    const plan = await getEffectiveSubscription(req.user.id);
-    if (!plan) {
-      return res.status(403).json({ error: 'Access denied: No active subscription plan.' });
-    }
-
-    // Unlimited downloads (-1) and super admins
-    if (Number(plan.download_limit) === -1 || req.user.role === 'superadmin') {
-      await pool.query(
-        'INSERT INTO download_logs (user_id, document_id, format) VALUES (?, ?, ?)',
-        [req.user.id, documentId, format]
-      );
-      return res.json({ success: true, count: 0, limit: -1 });
-    }
-
-    // Verify current downloads logged in last 30 days
-    const [downloads] = await pool.query(
-      `SELECT COUNT(*) as count FROM download_logs 
-       WHERE user_id = ? AND downloaded_at > DATE_SUB(NOW(), INTERVAL 30 DAY)`,
-      [req.user.id]
-    );
-
-    const currentCount = downloads[0].count;
-
-    // Over the plan's limit: use one download from an extra-download pack, if there is one
-    if (currentCount >= plan.download_limit && !(await useExtraDownload(req.user.id))) {
-      return res.status(403).json({ 
-        success: false, 
-        error: 'Monthly download limit exceeded.', 
-        limit: plan.download_limit,
-        count: currentCount
-      });
-    }
-
-    // Insert log record
-    await pool.query(
-      'INSERT INTO download_logs (user_id, document_id, format) VALUES (?, ?, ?)',
-      [req.user.id, documentId, format]
-    );
-
-    res.json({ success: true, count: currentCount + 1, limit: plan.download_limit });
+    const r = await consumeDownload(req.user, documentId, format, templateId);
+    if (!r.ok) return res.status(r.status).json(r.body);
+    res.json({ success: true, count: r.count, limit: r.limit });
   } catch (err) {
     console.error('Error logging download:', err);
     res.status(500).json({ error: 'Internal server error checking limits.' });
@@ -1681,6 +2161,27 @@ function safeEqualHex(a, b) {
 
 // Marks an order paid, records the payment and activates/extends the plan - atomically.
 // Idempotent: calling it again for an already-paid order does nothing.
+const formatInr = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const formatDay = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '-');
+
+async function sendReceiptEmail(order, paymentId) {
+  const pool = getPool();
+  const [[u]] = await pool.query('SELECT name, email FROM users WHERE id = ?', [order.user_id]);
+  const [[plan]] = await pool.query('SELECT name FROM subscription_plans WHERE id = ?', [order.plan_id]);
+  const [[sub]] = await pool.query('SELECT ends_at FROM user_subscriptions WHERE user_id = ?', [order.user_id]);
+  if (!u) return;
+  const rows = [
+    ['Plan', plan?.name || `Plan ${order.plan_id}`],
+    ['Amount paid', formatInr(order.amount_paise / 100)],
+    ...(order.coupon_code ? [['Code used', order.coupon_code]] : []),
+    ['Valid until', formatDay(sub?.ends_at)],
+    ['Payment ID', paymentId],
+    ['Order ID', order.order_id],
+    ['Date', formatDay(new Date())],
+  ];
+  await deliver(u.email, (st) => receiptMail({ name: u.name, brand: st.brand, rows, supportEmail: st.email_support_address }));
+}
+
 async function fulfillOrder(orderId, paymentId) {
   const conn = await getPool().getConnection();
   try {
@@ -1746,6 +2247,7 @@ async function fulfillOrder(orderId, paymentId) {
     if (rewardsGiven) await logAudit(order.user_id, 'COUPON_REWARDS', `Order ${order.order_id}: ${rewardsGiven} reward(s) from ${order.coupon_code}`);
     await logAudit(order.user_id, 'PLAN_PURCHASE',
       `Order ${order.order_id} paid (${paymentId}) - plan ID ${order.plan_id}, ₹${order.amount_paise / 100}`);
+    sendReceiptEmail(order, paymentId).catch(() => {});
     return { order, alreadyProcessed: false };
   } catch (err) {
     await conn.rollback();
@@ -1757,7 +2259,7 @@ async function fulfillOrder(orderId, paymentId) {
 }
 
 // Step 1: create an order. Price is computed here, never trusted from the client.
-app.post('/api/subscriptions/razorpay-order', authenticateToken, async (req, res) => {
+app.post('/api/subscriptions/razorpay-order', authenticateToken, requireVerifiedEmail, async (req, res) => {
   const { planId, couponCode } = req.body;
   if (!planId) {
     return res.status(400).json({ error: 'planId is required.' });
@@ -1837,7 +2339,7 @@ app.post('/api/subscriptions/razorpay-order', authenticateToken, async (req, res
 
 // Step 2: verify the payment for an order this user created, then activate the plan.
 // The plan and amount come from the stored order - not from the request.
-app.post('/api/subscriptions/upgrade', authenticateToken, async (req, res) => {
+app.post('/api/subscriptions/upgrade', authenticateToken, requireVerifiedEmail, async (req, res) => {
   const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
   if (!razorpay_order_id) {
     return res.status(400).json({ error: 'razorpay_order_id is required.' });
@@ -1950,14 +2452,24 @@ app.get('/api/support-tickets', authenticateToken, async (req, res) => {
 });
 
 app.post('/api/support-tickets', authenticateToken, async (req, res) => {
-  const { subject, message } = req.body;
+  const subject = String(req.body?.subject || '').trim();
+  const message = String(req.body?.message || '').trim();
   if (!subject || !message) {
     return res.status(400).json({ error: 'Subject and message are required.' });
+  }
+  if (subject.length > 200 || message.length > 5000) {
+    return res.status(400).json({ error: 'Please keep the subject under 200 and the message under 5000 characters.' });
   }
 
   const pool = getPool();
   try {
     await pool.query('INSERT INTO support_tickets (user_id, subject, message) VALUES (?, ?, ?)', [req.user.id, subject, message]);
+    // Let the support mailbox know
+    mailSettings().then(st => {
+      if (st.email_support_address) {
+        return deliver(st.email_support_address, newTicketMail({ brand: st.brand, from: `${req.user.name} <${req.user.email}>`, subject, message }));
+      }
+    }).catch(() => {});
     res.json({ success: true, message: 'Support ticket submitted successfully.' });
   } catch (err) {
     console.error('Error creating support ticket:', err);
@@ -2064,7 +2576,7 @@ app.post('/api/admin/users', authenticateAdmin, async (req, res) => {
     const hashedPassword = await bcrypt.hash(password, salt);
 
     const [result] = await pool.query(
-      'INSERT INTO users (name, email, password, role, status) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO users (name, email, password, role, status, email_verified) VALUES (?, ?, ?, ?, ?, 1)',
       [name || email.split('@')[0], email, hashedPassword, role || 'user', status || 'active']
     );
 
@@ -2323,6 +2835,14 @@ app.post('/api/admin/payments/:id/refund', authenticateAdmin, async (req, res) =
     }
 
     await logAudit(req.user.id, 'REFUND_PAYMENT', `Refunded payment ID ${id} (${payment.transaction_id}), user ${payment.user_id} moved to Free`);
+    const [[refUser]] = await pool.query('SELECT name, email FROM users WHERE id = ?', [payment.user_id]);
+    if (refUser) {
+      const [[refPlan]] = await pool.query('SELECT name FROM subscription_plans WHERE id = ?', [payment.plan_id]);
+      deliver(refUser.email, (st) => refundMail({
+        name: refUser.name, brand: st.brand, supportEmail: st.email_support_address,
+        rows: [['Plan', refPlan?.name || '-'], ['Amount refunded', formatInr(payment.amount)], ['Payment ID', payment.transaction_id], ['Date', formatDay(new Date())]],
+      })).catch(() => {});
+    }
     res.json({ success: true, message: 'Payment refunded and the plan was removed.' });
   } catch (err) {
     console.error('Admin refund transaction error:', err);
@@ -2684,12 +3204,23 @@ app.put('/api/admin/support-tickets/:id', authenticateAdmin, async (req, res) =>
 
   const pool = getPool();
   try {
+    const [[before]] = await pool.query(
+      'SELECT t.reply, t.subject, t.message, u.name, u.email FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.id = ?', [id]
+    );
+    if (!before) return res.status(404).json({ error: 'Ticket not found.' });
     await pool.query(
       'UPDATE support_tickets SET reply = ?, status = ? WHERE id = ?',
       [reply, status, id]
     );
     await logAudit(req.user.id, 'REPLY_TICKET', `Replied to support ticket ID: ${id}. Status set to: ${status}`);
-    res.json({ success: true, message: 'Support ticket updated successfully.' });
+    // The customer gets new or changed replies by email
+    let emailed = false;
+    if (reply && String(reply).trim() && reply !== before.reply) {
+      emailed = await deliver(before.email, (st) => ticketReplyMail({
+        name: before.name, brand: st.brand, subject: before.subject, message: before.message, reply: String(reply).trim(), supportEmail: st.email_support_address,
+      }));
+    }
+    res.json({ success: true, emailed, message: emailed ? 'Reply saved and emailed to the customer.' : 'Support ticket updated successfully.' });
   } catch (err) {
     console.error('Admin ticket response error:', err);
     res.status(500).json({ error: 'Internal server error.' });
@@ -2740,7 +3271,18 @@ app.get('/api/admin/settings', authenticateAdmin, async (req, res) => {
 });
 
 app.put('/api/admin/settings', authenticateAdmin, async (req, res) => {
-  const settings = req.body; // Key-Value pair payload
+  const ALLOWED = ['email_sender_name', 'email_support_address', 'maintenance_mode', 'legal_business_name', 'legal_address', 'legal_phone', 'legal_city', 'refund_window_days'];
+  const settings = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => ALLOWED.includes(k)));
+  if (settings.refund_window_days !== undefined) {
+    const d = Number(settings.refund_window_days);
+    if (!Number.isInteger(d) || d < 0 || d > 90) return res.status(400).json({ error: 'Refund window must be 0 to 90 days.' });
+  }
+  if (settings.email_support_address && !EMAIL_RE.test(settings.email_support_address)) {
+    return res.status(400).json({ error: 'Support email is not a valid email address.' });
+  }
+  for (const k of Object.keys(settings)) {
+    if (String(settings[k]).length > 1000) return res.status(400).json({ error: `${k} is too long.` });
+  }
   const pool = getPool();
   try {
     for (const key of Object.keys(settings)) {

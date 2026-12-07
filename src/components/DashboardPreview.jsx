@@ -98,7 +98,7 @@ export default function DashboardPreview() {
             <div className="bg-white/40 rounded-lg border border-white/60 shadow-sm overflow-hidden divide-y divide-slate-200/40">
               <div className="p-3 flex justify-between items-center">
                 <div>
-                  <p className="font-extrabold text-slate-950">Vercel LLC</p>
+                  <p className="font-extrabold text-slate-950">Kaveri Textiles</p>
                   <p className="text-[9px] text-slate-500">contact@vercel.com</p>
                 </div>
                 <div className="text-right">
@@ -108,7 +108,7 @@ export default function DashboardPreview() {
               </div>
               <div className="p-3 flex justify-between items-center">
                 <div>
-                  <p className="font-extrabold text-slate-950">Supabase Inc</p>
+                  <p className="font-extrabold text-slate-950">Sunrise Traders</p>
                   <p className="text-[9px] text-slate-500">accounts@supabase.io</p>
                 </div>
                 <div className="text-right">

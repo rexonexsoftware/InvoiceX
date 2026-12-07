@@ -6,7 +6,6 @@ import Features from '../components/Features';
 import SampleTemplates from '../components/SampleTemplates';
 import HowItWorks from '../components/HowItWorks';
 import WhyInvoicex from '../components/WhyInvoicex';
-import Testimonials from '../components/Testimonials';
 import FAQ from '../components/FAQ';
 import Pricing from '../components/Pricing';
 import { scrollToSection } from '../utils/sections';
@@ -46,9 +45,6 @@ export default function LandingPage() {
           
           {/* Section 5: Why Choose INVOICEX */}
           <WhyInvoicex />
-          
-          {/* Section 6: Testimonials */}
-          <Testimonials />
           
           {/* Section 7: Pricing (Free + paid plans, loaded from the database) */}
           <Pricing />

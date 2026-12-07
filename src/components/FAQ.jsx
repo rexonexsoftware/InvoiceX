@@ -11,7 +11,7 @@ export default function FAQ() {
     },
     {
       question: 'Can I download PDF?',
-      answer: 'Absolutely. Every template generates a clean, vectorized, print-ready PDF file conforming to standard document grids. You can download them locally or send links directly to clients.'
+      answer: 'Yes. Every template downloads as a print-ready A4 PDF. You can also download an image, Word or Excel version. The number of downloads every 30 days depends on your plan.'
     },
     {
       question: 'Does it support GST?',
@@ -23,7 +23,7 @@ export default function FAQ() {
     },
     {
       question: 'Can I share invoices with clients?',
-      answer: 'Yes, in addition to PDF downloads, you can generate shareable client links. Clients can view, download, or review payment summaries directly in their browser.'
+      answer: 'Yes. Download the document as a PDF (or image, Word or Excel) and send it to your client by email, WhatsApp or any other way you like.'
     }
   ];
 

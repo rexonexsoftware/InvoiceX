@@ -5,7 +5,7 @@ export default function Features() {
   const featuresList = [
     {
       title: 'Invoice Generator',
-      description: 'Create professional, branded invoices instantly and send them to clients.',
+      description: 'Create professional, branded invoices in minutes, ready to download and send to clients.',
       icon: <FileText className="w-5 h-5 text-white" />,
       gradient: 'from-blue-600 to-cyan-500'
     },
@@ -28,14 +28,14 @@ export default function Features() {
       gradient: 'from-indigo-600 to-blue-500'
     },
     {
-      title: 'Payment Tracking',
-      description: 'Real-time monitoring of Paid, Pending, and Overdue statuses to keep cashflow green.',
+      title: 'Status Tracking',
+      description: 'Mark each invoice Issued, Paid, Partially Paid, Overdue or Cancelled, and each quotation Accepted or Rejected.',
       icon: <Activity className="w-5 h-5 text-white" />,
       gradient: 'from-purple-600 to-pink-500'
     },
     {
-      title: 'Customer Management',
-      description: 'Maintain detailed directories of clients, contact details, and their historical billing records.',
+      title: 'Your Business Profile',
+      description: 'Save your logo, GSTIN, address, bank details and numbering once; they fill in on every new document.',
       icon: <Users className="w-5 h-5 text-white" />,
       gradient: 'from-pink-500 to-rose-500'
     },
@@ -46,8 +46,8 @@ export default function Features() {
       gradient: 'from-amber-500 to-orange-500'
     },
     {
-      title: 'Cloud Access',
-      description: 'Access, edit, and send invoices anytime, from any device, with automated real-time backups.',
+      title: 'Edit Anytime',
+      description: 'Every document is saved to your account. Open it again from your dashboard to edit, re-download or duplicate it.',
       icon: <Cloud className="w-5 h-5 text-white" />,
       gradient: 'from-teal-500 to-emerald-400'
     }

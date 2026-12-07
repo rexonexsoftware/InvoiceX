@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { useDocument } from '../context/DocumentContext';
 import { downloadAsPDF, downloadAsImage, downloadAsDocx } from '../utils/exportUtils';
 import CanvasElementWrapper from '../components/CanvasElementWrapper';
@@ -61,7 +61,6 @@ const PRESET_COLORS = [
 
 export default function CustomizePage() {
   const navigate = useNavigate();
-  const { documentId } = useParams();
   const {
     user,
     templateId,
@@ -87,7 +86,8 @@ export default function CustomizePage() {
     loadDraft,
     subscription,
     templates,
-    checkAndLogDownload
+    checkAndLogDownload,
+    saveCurrentDocument,
   } = useDocument();
 
   useEffect(() => {
@@ -1236,8 +1236,13 @@ export default function CustomizePage() {
     if (!canvasElement) return;
 
     // Plan + monthly download limit check (enforced by the server)
-    const docId = documentId || (details.number ? `doc-${details.number.replace(/\s+/g, '')}` : `doc-${Date.now()}`);
-    const check = await checkAndLogDownload(docId, format, templateId);
+    // A downloaded document is always saved first, so it shows on the dashboard and its number is used up
+    const saved = await saveCurrentDocument();
+    if (!saved.ok) {
+      alert(saved.error);
+      return;
+    }
+    const check = await checkAndLogDownload(saved.id, format, templateId);
     if (!check.success) {
       alert(check.error || 'You have reached the download limit for your plan. Please upgrade your subscription.');
       return;

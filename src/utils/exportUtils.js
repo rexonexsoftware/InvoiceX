@@ -156,18 +156,15 @@ function cleanStyleSheets() {
 }
 
 /**
- * Exports a DOM element as a crisp, multi-page PDF using html2canvas & jsPDF.
+ * Renders a DOM element to a one-page A4 (or letter) PDF and returns the jsPDF document.
  */
-export async function downloadAsPDF(element, filename = 'document.pdf', pageSize = 'a4', orientation = 'portrait') {
-  if (!element) {
-    console.error('downloadAsPDF: element is null');
-    return;
-  }
-  
+async function renderPdf(element, pageSize = 'a4', orientation = 'portrait') {
+  if (!element) throw new Error('Nothing to export.');
+
   const originalGetComputedStyle = window.getComputedStyle;
   window.getComputedStyle = getComputedStyleProxy;
   const restoreStyles = cleanStyleSheets();
-  
+
   try {
     // High scale for print-quality text rendering
     const canvas = await html2canvasFn(element, {
@@ -176,9 +173,9 @@ export async function downloadAsPDF(element, filename = 'document.pdf', pageSize
       logging: false,
       backgroundColor: '#ffffff'
     });
-    
+
     const imgData = canvas.toDataURL('image/jpeg', 0.95);
-    
+
     const format = pageSize.toLowerCase() === 'letter' ? 'letter' : 'a4';
     const PDFConstructor = getJsPDFConstructor();
     const pdf = new PDFConstructor({
@@ -186,19 +183,49 @@ export async function downloadAsPDF(element, filename = 'document.pdf', pageSize
       unit: 'mm',
       format: format
     });
-    
+
     const pdfWidth = pdf.internal.pageSize.getWidth();
     const pdfHeight = pdf.internal.pageSize.getHeight();
-    
+
     pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, pdfHeight);
-    pdf.save(filename);
-  } catch (err) {
-    console.error('Failed to generate PDF document:', err);
-    throw err;
+    return pdf;
   } finally {
     restoreStyles();
     window.getComputedStyle = originalGetComputedStyle;
   }
+}
+
+/**
+ * Exports a DOM element as a crisp PDF using html2canvas & jsPDF and downloads it.
+ */
+export async function downloadAsPDF(element, filename = 'document.pdf', pageSize = 'a4', orientation = 'portrait') {
+  try {
+    const pdf = await renderPdf(element, pageSize, orientation);
+    pdf.save(filename);
+  } catch (err) {
+    console.error('Failed to generate PDF document:', err);
+    throw err;
+  }
+}
+
+/**
+ * Same PDF as downloadAsPDF, returned as a Blob (for email attachments and the phone share menu).
+ */
+export async function pdfBlob(element, pageSize = 'a4', orientation = 'portrait') {
+  const pdf = await renderPdf(element, pageSize, orientation);
+  return pdf.output('blob');
+}
+
+/**
+ * Blob -> base64 string (without the data: prefix), for sending to the server.
+ */
+export function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
 }
 
 /**

@@ -524,7 +524,7 @@ export default function BuilderPage() {
                       value={client.companyName}
                       onChange={(e) => updateClient('companyName', e.target.value)}
                       className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
-                      placeholder="Vercel LLC"
+                      placeholder="Sharma Stores"
                     />
                   </div>
                 </div>

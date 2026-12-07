@@ -29,7 +29,7 @@ export default function HowItWorks() {
     {
       stepNum: '04',
       title: 'Download or Share PDF',
-      description: 'Generate high-speed vector PDFs to download, print, or share directly via email or client links.',
+      description: 'Download a print-ready PDF, image, Word or Excel file, then print it or send it to your client.',
       icon: <Share2 className="w-5 h-5" />,
       color: 'text-purple-500 border-purple-500/30 bg-purple-500/10'
     }
@@ -45,7 +45,7 @@ export default function HowItWorks() {
               <div>
                 <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Client Business Name</label>
                 <div className="w-full text-xs font-bold text-slate-900 bg-slate-50 py-2 px-3 rounded-lg border border-slate-200">
-                  Supabase Inc.
+                  Sunrise Traders
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
