@@ -31,7 +31,25 @@ export function templateMinTier(template) {
 export function canUseTemplate(template, subscription, user) {
   if (!template) return true;
   if (user?.role === 'superadmin') return true;
-  return planTier(subscription?.plan) >= templateMinTier(template);
+  const minTier = templateMinTier(template);
+  if (planTier(subscription?.plan) >= minTier) return true;
+  // Extras given by the admin or a promo code (same rule as the server)
+  const extras = subscription?.extras;
+  return !!extras && (extras.template_ids?.includes(template.id) || Number(extras.tier) >= minTier);
+}
+
+const TIER_NAMES = ['Free', 'Basic', 'Pro', 'Enterprise'];
+
+// Plain-English description of an extra or a promo-code reward, e.g. "+50 downloads (60 days)"
+export function describeExtra(e, { withDuration = true } = {}) {
+  let text;
+  if (e.type === 'extra_downloads') text = `+${e.amount} downloads`;
+  else if (e.type === 'template') text = `“${e.template_name || e.template_id}” template`;
+  else if (e.type === 'template_tier') text = `All ${TIER_NAMES[e.amount] || 'premium'} templates`;
+  else if (e.type === 'plan_days') text = `+${e.amount} days on your plan`;
+  else text = e.type;
+  if (withDuration && e.duration_days) text += ` (${e.duration_days} days)`;
+  return text;
 }
 
 export function requiredPlanLabel(template) {

@@ -124,7 +124,8 @@ function authenticateToken(req, res, next) {
 
   jwt.verify(token, JWT_SECRET, async (err, decoded) => {
     if (err || !decoded?.id) {
-      return res.status(403).json({ error: 'Session expired or invalid token' });
+      // 401 + SESSION_EXPIRED tells the app to sign out and show the login page
+      return res.status(401).json({ error: 'Your session has expired. Please log in again.', code: 'SESSION_EXPIRED' });
     }
     try {
       const [rows] = await getPool().query(
@@ -132,7 +133,7 @@ function authenticateToken(req, res, next) {
         [decoded.id]
       );
       if (rows.length === 0) {
-        return res.status(401).json({ error: 'Account no longer exists.' });
+        return res.status(401).json({ error: 'Account no longer exists.', code: 'SESSION_EXPIRED' });
       }
       if (rows[0].status !== 'active') {
         return res.status(403).json({ error: 'Your account has been deactivated. Please contact support.' });
@@ -209,9 +210,13 @@ async function assertTemplateAccess(user, templateId) {
     throw { status: 400, message: 'Unknown template.' };
   }
   const plan = await getEffectiveSubscription(user.id);
-  if (planTier(plan) < templateMinTier(rows[0])) {
-    throw { status: 403, message: `The "${rows[0].name}" template is not included in your current plan (${plan?.name || "Free"}). Please upgrade to use it.` };
-  }
+  const minTier = templateMinTier(rows[0]);
+  if (planTier(plan) >= minTier) return;
+  // Extras: this template, or a template level that covers it
+  const extras = await getActiveExtras(user.id);
+  if (extras.some(e => (e.type === 'template' && e.template_id === templateId)
+    || (e.type === 'template_tier' && Number(e.amount) >= minTier))) return;
+  throw { status: 403, message: `The "${rows[0].name}" template is not included in your current plan (${plan?.name || "Free"}). Please upgrade to use it.` };
 }
 
 // A document's type follows its template, so a converted quotation needs an invoice template.
@@ -244,6 +249,117 @@ async function pickInvoiceTemplateFor(user, quotationTemplateId, gstEnabled) {
     } catch { /* not in plan, try the next one */ }
   }
   return 'minimal';
+}
+
+// ---------- Extras: things given to one customer on top of their plan ----------
+// Types: extra_downloads (a one-time pack, used once the plan's limit is reached),
+// template (one template), template_tier (every template up to that plan level),
+// plan_days (moves the paid plan's end date later; applied immediately, kept for the record).
+const EXTRA_TYPES = ['extra_downloads', 'template', 'template_tier', 'plan_days'];
+
+// Checks one extra (from the admin form or a coupon reward). Returns a clean copy or throws.
+async function validateExtraSpec(spec, conn = getPool()) {
+  const type = String(spec?.type || '');
+  if (!EXTRA_TYPES.includes(type)) throw { status: 400, message: 'Unknown extra type.' };
+  const out = { type, amount: null, template_id: null, duration_days: null };
+  const intIn = (v, min, max) => {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= min && n <= max ? n : null;
+  };
+
+  if (type === 'extra_downloads') {
+    out.amount = intIn(spec.amount, 1, 100000);
+    if (out.amount === null) throw { status: 400, message: 'Extra downloads must be a whole number from 1 to 100000.' };
+  } else if (type === 'template_tier') {
+    out.amount = intIn(spec.amount, 1, 3);
+    if (out.amount === null) throw { status: 400, message: 'Template level must be 1 (Basic), 2 (Pro) or 3 (Enterprise).' };
+  } else if (type === 'plan_days') {
+    out.amount = intIn(spec.amount, 1, 365);
+    if (out.amount === null) throw { status: 400, message: 'Extra plan days must be from 1 to 365.' };
+  } else if (type === 'template') {
+    const id = String(spec.template_id || '');
+    const [rows] = await conn.query('SELECT id FROM templates WHERE id = ?', [id]);
+    if (rows.length === 0) throw { status: 400, message: 'Choose an existing template.' };
+    out.template_id = id;
+  }
+  if (type !== 'plan_days' && spec.duration_days !== undefined && spec.duration_days !== null && spec.duration_days !== '') {
+    out.duration_days = intIn(spec.duration_days, 1, 3650);
+    if (out.duration_days === null) throw { status: 400, message: 'Duration must be from 1 to 3650 days (or empty for no end date).' };
+  }
+  return out;
+}
+
+// Active extras: not revoked, not expired, and (for templates) the template still exists
+async function getActiveExtras(userId, conn = getPool()) {
+  const [rows] = await conn.query(
+    `SELECT e.*, t.name AS template_name
+       FROM user_extras e
+       LEFT JOIN templates t ON t.id = e.template_id
+      WHERE e.user_id = ? AND e.revoked_at IS NULL AND e.type <> 'plan_days'
+        AND (e.expires_at IS NULL OR e.expires_at > NOW())
+        AND (e.type <> 'template' OR t.id IS NOT NULL)
+      ORDER BY (e.expires_at IS NULL), e.expires_at, e.id`,
+    [userId]
+  );
+  return rows;
+}
+
+// What the extras add up to (sent to the app so locked/unlocked states match the server)
+function summarizeExtras(rows) {
+  const packs = rows.filter(r => r.type === 'extra_downloads');
+  return {
+    template_ids: rows.filter(r => r.type === 'template').map(r => r.template_id),
+    tier: rows.filter(r => r.type === 'template_tier').reduce((m, r) => Math.max(m, Number(r.amount) || 0), 0),
+    downloads_remaining: packs.reduce((s, r) => s + Math.max(0, Number(r.amount) - Number(r.used)), 0),
+    items: rows.map(r => ({
+      id: r.id, type: r.type, amount: r.amount, used: r.used, template_id: r.template_id,
+      template_name: r.template_name || null, expires_at: r.expires_at, source: r.source, note: r.note,
+    })),
+  };
+}
+
+// Gives extras to a customer inside an open transaction (conn).
+// meta: { source: 'admin' | 'coupon' | 'gift', coupon_id, order_id, granted_by, note }
+async function grantExtras(conn, userId, specs, meta) {
+  const given = [];
+  for (const spec of specs) {
+    if (spec.type === 'plan_days') {
+      // Only a running paid plan can be extended
+      const [r] = await conn.query(
+        `UPDATE user_subscriptions us JOIN subscription_plans sp ON sp.id = us.plan_id
+            SET us.ends_at = DATE_ADD(us.ends_at, INTERVAL ? DAY)
+          WHERE us.user_id = ? AND sp.key_name <> 'free' AND us.ends_at IS NOT NULL AND us.ends_at > NOW()`,
+        [spec.amount, userId]
+      );
+      if (r.affectedRows === 0) {
+        if (meta.source === 'admin') throw { status: 400, message: 'Extra plan days need a running paid plan with an end date.' };
+        continue; // nothing to extend: skip quietly for codes
+      }
+    }
+    const expiresSql = spec.duration_days ? 'DATE_ADD(NOW(), INTERVAL ? DAY)' : 'NULL';
+    const params = [userId, spec.type, spec.amount, spec.template_id];
+    if (spec.duration_days) params.push(spec.duration_days);
+    params.push(meta.source, meta.coupon_id || null, meta.order_id || null, meta.granted_by || null, meta.note || null);
+    await conn.query(
+      `INSERT INTO user_extras (user_id, type, amount, template_id, expires_at, source, coupon_id, order_id, granted_by, note)
+       VALUES (?, ?, ?, ?, ${expiresSql}, ?, ?, ?, ?, ?)`,
+      params
+    );
+    given.push(spec);
+  }
+  return given;
+}
+
+// Takes one download from the customer's extra-download packs (soonest-expiring first).
+// Returns true if a download was available.
+async function useExtraDownload(userId) {
+  const pool = getPool();
+  const packs = (await getActiveExtras(userId)).filter(r => r.type === 'extra_downloads' && r.used < r.amount);
+  for (const p of packs) {
+    const [r] = await pool.query('UPDATE user_extras SET used = used + 1 WHERE id = ? AND used < amount', [p.id]);
+    if (r.affectedRows === 1) return true;
+  }
+  return false;
 }
 
 function sendAccessError(res, err) {
@@ -815,7 +931,9 @@ app.get('/api/account', authenticateToken, async (req, res) => {
     const [[drafts]] = await pool.query('SELECT COUNT(*) AS c FROM drafts WHERE user_id = ?', [req.user.id]);
     const [tpls] = await pool.query('SELECT id, is_premium, min_plan_tier FROM templates');
     const tier = planTier(plan);
-    const included = req.user.role === 'superadmin' ? tpls.length : tpls.filter(t => templateMinTier(t) <= tier).length;
+    const extras = summarizeExtras(await getActiveExtras(req.user.id));
+    const included = req.user.role === 'superadmin' ? tpls.length : tpls.filter(t => templateMinTier(t) <= Math.max(tier, extras.tier)
+      || extras.template_ids.includes(t.id)).length;
 
     const endsAt = plan?.ends_at ? new Date(plan.ends_at) : null;
     const daysLeft = endsAt ? Math.max(0, Math.ceil((endsAt.getTime() - Date.now()) / 86400000)) : null;
@@ -836,8 +954,10 @@ app.get('/api/account', authenticateToken, async (req, res) => {
         invoices: Number(docs.invoices || 0),
         quotations: Number(docs.quotations || 0),
         drafts: Number(drafts.c),
+        extra_downloads_remaining: extras.downloads_remaining,
       },
       templates: { included, total: tpls.length },
+      extras: extras.items,
     });
   } catch (err) {
     console.error('Account summary error:', err);
@@ -880,6 +1000,33 @@ app.post('/api/account/password', authenticateToken, authRateLimit, async (req, 
   } catch (err) {
     console.error('Password change error:', err);
     res.status(500).json({ error: 'Internal server error changing password.' });
+  }
+});
+
+// Redeem a gift code (a promo code that gives extras without buying a plan)
+app.post('/api/account/redeem-code', authenticateToken, authRateLimit, async (req, res) => {
+  const code = String(req.body?.code || '').trim();
+  if (!code) return res.status(400).json({ error: 'Enter a code.' });
+  const conn = await getPool().getConnection();
+  try {
+    const coupon = await resolveCoupon(code, req.user.id, { gift: true });
+    await conn.beginTransaction();
+    // Count the use atomically so the usage limit can't be exceeded by parallel requests
+    const [r] = await conn.query(
+      'UPDATE coupons SET used_count = used_count + 1 WHERE id = ? AND (max_uses IS NULL OR used_count < max_uses)', [coupon.id]
+    );
+    if (r.affectedRows === 0) throw { status: 400, message: 'This coupon has reached its usage limit.' };
+    const given = await grantExtras(conn, req.user.id, coupon.rewards, { source: 'gift', coupon_id: coupon.id });
+    await conn.commit();
+    await logAudit(req.user.id, 'REDEEM_CODE', `Redeemed gift code ${coupon.code} (${given.length} extra(s))`);
+    res.json({ success: true, message: 'Code redeemed. Your extras are active.', rewards: coupon.rewards });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    if (err && err.status) return res.status(err.status).json({ error: err.message });
+    console.error('Redeem code error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  } finally {
+    conn.release();
   }
 });
 
@@ -1363,7 +1510,8 @@ app.get('/api/subscriptions/active', authenticateToken, async (req, res) => {
       plan: { ...plan, tier: planTier(plan) },
       usage: {
         downloads: downloads[0].count
-      }
+      },
+      extras: summarizeExtras(await getActiveExtras(req.user.id))
     });
   } catch (err) {
     console.error('Error retrieving active subscription:', err);
@@ -1420,7 +1568,8 @@ app.post('/api/downloads/check-and-log', authenticateToken, async (req, res) => 
 
     const currentCount = downloads[0].count;
 
-    if (currentCount >= plan.download_limit) {
+    // Over the plan's limit: use one download from an extra-download pack, if there is one
+    if (currentCount >= plan.download_limit && !(await useExtraDownload(req.user.id))) {
       return res.status(403).json({ 
         success: false, 
         error: 'Monthly download limit exceeded.', 
@@ -1444,7 +1593,10 @@ app.post('/api/downloads/check-and-log', authenticateToken, async (req, res) => 
 
 // ---------- Coupons ----------
 // Returns a usable coupon for this user or throws { status, message }
-async function resolveCoupon(code, userId) {
+// Looks up a usable coupon for this customer and attaches its rewards.
+// opts.planId: the plan being bought (checks the code's plan restriction)
+// opts.gift: redeeming without a purchase (only codes marked as gift codes)
+async function resolveCoupon(code, userId, opts = {}) {
   const pool = getPool();
   const [coupons] = await pool.query(
     'SELECT * FROM coupons WHERE code = ? AND is_active = 1 AND (expiry_date IS NULL OR expiry_date >= CURDATE())',
@@ -1457,15 +1609,32 @@ async function resolveCoupon(code, userId) {
   if (coupon.max_uses !== null && coupon.max_uses !== undefined && coupon.used_count >= coupon.max_uses) {
     throw { status: 400, message: 'This coupon has reached its usage limit.' };
   }
+  if (opts.gift && !coupon.redeem_without_purchase) {
+    throw { status: 400, message: 'This code can only be used when buying a plan. Enter it in the upgrade window.' };
+  }
+  const allowed = String(coupon.allowed_plan_ids || '').split(',').map(Number).filter(Boolean);
+  if (!opts.gift && opts.planId && allowed.length > 0 && !allowed.includes(Number(opts.planId))) {
+    const [plans] = await pool.query('SELECT name FROM subscription_plans WHERE id IN (?)', [allowed]);
+    throw { status: 400, message: `This code is only valid with: ${plans.map(p => p.name).join(', ')}.` };
+  }
   if (coupon.once_per_user) {
     const [[used]] = await pool.query(
-      "SELECT COUNT(*) AS n FROM payment_orders WHERE user_id = ? AND coupon_code = ? AND status = 'paid'",
-      [userId, coupon.code]
+      `SELECT (SELECT COUNT(*) FROM payment_orders WHERE user_id = ? AND coupon_code = ? AND status = 'paid')
+            + (SELECT COUNT(*) FROM user_extras WHERE user_id = ? AND coupon_id = ? AND source = 'gift') AS n`,
+      [userId, coupon.code, userId, coupon.id]
     );
     if (used.n > 0) {
       throw { status: 400, message: 'You have already used this coupon.' };
     }
   }
+  const [rewards] = await pool.query(
+    `SELECT r.type, r.amount, r.template_id, r.duration_days, t.name AS template_name
+       FROM coupon_rewards r LEFT JOIN templates t ON t.id = r.template_id
+      WHERE r.coupon_id = ? ORDER BY r.id`,
+    [coupon.id]
+  );
+  coupon.rewards = rewards;
+  coupon.allowed_plan_ids = allowed;
   return coupon;
 }
 
@@ -1482,16 +1651,19 @@ function applyCoupon(price, coupon) {
 
 // Validate upgrade coupons
 app.post('/api/subscriptions/validate-coupon', authenticateToken, async (req, res) => {
-  const { code } = req.body;
+  const { code, planId } = req.body;
   if (!code) {
     return res.status(400).json({ error: 'Coupon code is required.' });
   }
 
   try {
-    const coupon = await resolveCoupon(code, req.user.id);
+    const coupon = await resolveCoupon(code, req.user.id, { planId });
     res.json({
       success: true,
-      coupon: { code: coupon.code, discount_type: coupon.discount_type, discount_value: coupon.discount_value }
+      coupon: {
+        code: coupon.code, discount_type: coupon.discount_type, discount_value: coupon.discount_value,
+        rewards: coupon.rewards, allowed_plan_ids: coupon.allowed_plan_ids,
+      }
     });
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message });
@@ -1559,7 +1731,19 @@ async function fulfillOrder(orderId, paymentId) {
       );
     }
 
+    // Rewards carried by the promo code, delivered only now that the payment is confirmed
+    let rewardsGiven = 0;
+    if (order.coupon_code) {
+      const [[coupon]] = await conn.query('SELECT id FROM coupons WHERE code = ?', [order.coupon_code]);
+      if (coupon) {
+        const [rewards] = await conn.query('SELECT type, amount, template_id, duration_days FROM coupon_rewards WHERE coupon_id = ?', [coupon.id]);
+        const given = await grantExtras(conn, order.user_id, rewards, { source: 'coupon', coupon_id: coupon.id, order_id: order.order_id });
+        rewardsGiven = given.length;
+      }
+    }
+
     await conn.commit();
+    if (rewardsGiven) await logAudit(order.user_id, 'COUPON_REWARDS', `Order ${order.order_id}: ${rewardsGiven} reward(s) from ${order.coupon_code}`);
     await logAudit(order.user_id, 'PLAN_PURCHASE',
       `Order ${order.order_id} paid (${paymentId}) - plan ID ${order.plan_id}, ₹${order.amount_paise / 100}`);
     return { order, alreadyProcessed: false };
@@ -1593,7 +1777,7 @@ app.post('/api/subscriptions/razorpay-order', authenticateToken, async (req, res
     let coupon = null;
     if (couponCode) {
       try {
-        coupon = await resolveCoupon(couponCode, req.user.id);
+        coupon = await resolveCoupon(couponCode, req.user.id, { planId: plan.id });
       } catch (err) {
         if (err.status) return res.status(err.status).json({ error: err.message });
         throw err;
@@ -2123,6 +2307,10 @@ app.post('/api/admin/payments/:id/refund', authenticateAdmin, async (req, res) =
     }
 
     await pool.query("UPDATE payments SET status = 'refunded' WHERE id = ?", [id]);
+    // Extras delivered with this payment (promo-code rewards) go with it
+    if (payment.order_id) {
+      await pool.query('UPDATE user_extras SET revoked_at = NOW() WHERE order_id = ? AND revoked_at IS NULL', [payment.order_id]);
+    }
 
     // Remove the plan this payment bought, if the user is still on it
     const freePlan = await getFreePlan(pool);
@@ -2154,7 +2342,7 @@ function parseMinTier(body) {
 function validateCouponInput(discountType, discountValue, maxUses) {
   if (!['percent', 'flat'].includes(discountType)) return 'discount_type must be "percent" or "flat".';
   const v = Number(discountValue);
-  if (!(v > 0)) return 'Discount value must be greater than 0.';
+  if (!(v >= 0)) return 'Discount value cannot be negative.';
   if (discountType === 'percent' && v >= 100) return 'Percentage discount must be below 100%.';
   if (maxUses !== undefined && maxUses !== null && maxUses !== '' && !(Number.isInteger(Number(maxUses)) && Number(maxUses) > 0)) {
     return 'Max uses must be a positive whole number (or empty for unlimited).';
@@ -2232,73 +2420,177 @@ app.delete('/api/admin/templates/:id', authenticateAdmin, async (req, res) => {
 });
 
 // Coupons admin operations
+// Reads the reward/restriction part of the coupon form. Throws { status, message } when invalid.
+async function parseCouponExtras(body, discountValue) {
+  const rewards = [];
+  for (const r of Array.isArray(body.rewards) ? body.rewards : []) rewards.push(await validateExtraSpec(r));
+  if (rewards.length > 10) throw { status: 400, message: 'A code can carry at most 10 rewards.' };
+  const planIds = (Array.isArray(body.allowed_plan_ids) ? body.allowed_plan_ids : [])
+    .map(Number).filter(n => Number.isInteger(n) && n > 0);
+  if (planIds.length) {
+    const [rows] = await getPool().query("SELECT id FROM subscription_plans WHERE id IN (?) AND key_name <> 'free'", [planIds]);
+    if (rows.length !== new Set(planIds).size) throw { status: 400, message: 'Choose paid plans only.' };
+  }
+  const gift = body.redeem_without_purchase ? 1 : 0;
+  if (Number(discountValue) <= 0 && rewards.length === 0) {
+    throw { status: 400, message: 'A code needs a discount, at least one reward, or both.' };
+  }
+  if (gift && rewards.length === 0) throw { status: 400, message: 'A gift code needs at least one reward.' };
+  if (gift && rewards.some(r => r.type === 'plan_days')) {
+    throw { status: 400, message: 'Extra plan days can only be given with a purchase, not by a gift code.' };
+  }
+  return { rewards, allowed: planIds.length ? [...new Set(planIds)].join(',') : null, gift };
+}
+
+async function saveCouponRewards(conn, couponId, rewards) {
+  await conn.query('DELETE FROM coupon_rewards WHERE coupon_id = ?', [couponId]);
+  for (const r of rewards) {
+    await conn.query(
+      'INSERT INTO coupon_rewards (coupon_id, type, amount, template_id, duration_days) VALUES (?, ?, ?, ?, ?)',
+      [couponId, r.type, r.amount, r.template_id, r.duration_days]
+    );
+  }
+}
+
 app.get('/api/admin/coupons', authenticateAdmin, async (req, res) => {
   const pool = getPool();
   try {
     const [rows] = await pool.query('SELECT * FROM coupons ORDER BY created_at DESC');
-    res.json(rows);
+    const [rewards] = await pool.query(
+      `SELECT r.*, t.name AS template_name FROM coupon_rewards r LEFT JOIN templates t ON t.id = r.template_id ORDER BY r.id`
+    );
+    res.json(rows.map(c => ({
+      ...c,
+      allowed_plan_ids: String(c.allowed_plan_ids || '').split(',').map(Number).filter(Boolean),
+      rewards: rewards.filter(r => r.coupon_id === c.id),
+    })));
   } catch (err) {
     console.error('Admin fetch coupons error:', err);
     res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
-app.post('/api/admin/coupons', authenticateAdmin, async (req, res) => {
+async function saveCoupon(req, res, id) {
   const { code, discount_type, discount_value, expiry_date, is_active, max_uses, once_per_user } = req.body;
-  if (!code || !discount_type || !discount_value) {
-    return res.status(400).json({ error: 'code, discount_type, and discount_value are required.' });
+  if (!code || !discount_type) {
+    return res.status(400).json({ error: 'code and discount_type are required.' });
   }
-  const couponError = validateCouponInput(discount_type, discount_value, max_uses);
+  const discount = Number(discount_value) || 0;
+  const couponError = validateCouponInput(discount_type, discount, max_uses);
   if (couponError) return res.status(400).json({ error: couponError });
 
-  const pool = getPool();
+  const conn = await getPool().getConnection();
   try {
-    await pool.query(
-      `INSERT INTO coupons (code, discount_type, discount_value, expiry_date, is_active, max_uses, once_per_user)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [String(code).trim().toUpperCase(), discount_type, discount_value, expiry_date || null, is_active ? 1 : 0,
-       max_uses ? Number(max_uses) : null, once_per_user === undefined ? 1 : (once_per_user ? 1 : 0)]
-    );
-    await logAudit(req.user.id, 'CREATE_COUPON', `Created coupon ${code}`);
-    res.json({ success: true, message: 'Coupon created successfully.' });
+    const extra = await parseCouponExtras(req.body, discount);
+    await conn.beginTransaction();
+    const values = [String(code).trim().toUpperCase(), discount_type, discount, expiry_date || null, is_active ? 1 : 0,
+      max_uses ? Number(max_uses) : null, once_per_user === undefined ? 1 : (once_per_user ? 1 : 0), extra.allowed, extra.gift];
+    let couponId = id;
+    if (id) {
+      await conn.query(
+        `UPDATE coupons SET code = ?, discount_type = ?, discount_value = ?, expiry_date = ?, is_active = ?, max_uses = ?,
+           once_per_user = ?, allowed_plan_ids = ?, redeem_without_purchase = ? WHERE id = ?`,
+        [...values, id]
+      );
+    } else {
+      const [r] = await conn.query(
+        `INSERT INTO coupons (code, discount_type, discount_value, expiry_date, is_active, max_uses, once_per_user,
+           allowed_plan_ids, redeem_without_purchase) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        values
+      );
+      couponId = r.insertId;
+    }
+    await saveCouponRewards(conn, couponId, extra.rewards);
+    await conn.commit();
+    await logAudit(req.user.id, id ? 'EDIT_COUPON' : 'CREATE_COUPON',
+      `${id ? 'Edited' : 'Created'} coupon ${values[0]} (${extra.rewards.length} reward(s)${extra.gift ? ', gift code' : ''})`);
+    res.json({ success: true, message: id ? 'Coupon updated successfully.' : 'Coupon created successfully.' });
   } catch (err) {
-    console.error('Admin create coupon error:', err);
+    await conn.rollback().catch(() => {});
+    if (err && err.status) return res.status(err.status).json({ error: err.message });
+    if (err && err.code === 'ER_DUP_ENTRY') return res.status(400).json({ error: 'A coupon with this code already exists.' });
+    console.error('Admin save coupon error:', err);
     res.status(500).json({ error: 'Internal server error.' });
+  } finally {
+    conn.release();
   }
-});
+}
 
-app.put('/api/admin/coupons/:id', authenticateAdmin, async (req, res) => {
-  const { id } = req.params;
-  const { code, discount_type, discount_value, expiry_date, is_active, max_uses, once_per_user } = req.body;
-  const couponError = validateCouponInput(discount_type, discount_value, max_uses);
-  if (couponError) return res.status(400).json({ error: couponError });
-
-  const pool = getPool();
-  try {
-    await pool.query(
-      `UPDATE coupons 
-       SET code = ?, discount_type = ?, discount_value = ?, expiry_date = ?, is_active = ?, max_uses = ?, once_per_user = ?
-       WHERE id = ?`,
-      [String(code).trim().toUpperCase(), discount_type, discount_value, expiry_date || null, is_active ? 1 : 0,
-       max_uses ? Number(max_uses) : null, once_per_user === undefined ? 1 : (once_per_user ? 1 : 0), id]
-    );
-    await logAudit(req.user.id, 'EDIT_COUPON', `Edited coupon record ID: ${id}`);
-    res.json({ success: true, message: 'Coupon updated successfully.' });
-  } catch (err) {
-    console.error('Admin edit coupon error:', err);
-    res.status(500).json({ error: 'Internal server error.' });
-  }
-});
+app.post('/api/admin/coupons', authenticateAdmin, (req, res) => saveCoupon(req, res, null));
+app.put('/api/admin/coupons/:id', authenticateAdmin, (req, res) => saveCoupon(req, res, Number(req.params.id)));
 
 app.delete('/api/admin/coupons/:id', authenticateAdmin, async (req, res) => {
   const { id } = req.params;
   const pool = getPool();
   try {
-    await pool.query('DELETE FROM coupons WHERE id = ?', [id]);
+    await pool.query('DELETE FROM coupons WHERE id = ?', [id]); // its rewards go with it; extras already given stay
     await logAudit(req.user.id, 'DELETE_COUPON', `Deleted coupon ID: ${id}`);
     res.json({ success: true, message: 'Coupon deleted successfully.' });
   } catch (err) {
     console.error('Admin delete coupon error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
+// ---------- Super admin: extras for one customer ----------
+app.get('/api/admin/users/:id/extras', authenticateAdmin, async (req, res) => {
+  try {
+    const [rows] = await getPool().query(
+      `SELECT e.*, t.name AS template_name, c.code AS coupon_code, a.name AS granted_by_name,
+              CASE WHEN e.revoked_at IS NOT NULL THEN 'revoked'
+                   WHEN e.type = 'plan_days' THEN 'applied'
+                   WHEN e.expires_at IS NOT NULL AND e.expires_at <= NOW() THEN 'expired'
+                   WHEN e.type = 'extra_downloads' AND e.used >= e.amount THEN 'used up'
+                   WHEN e.type = 'template' AND t.id IS NULL THEN 'template deleted'
+                   ELSE 'active' END AS state
+         FROM user_extras e
+         LEFT JOIN templates t ON t.id = e.template_id
+         LEFT JOIN coupons c ON c.id = e.coupon_id
+         LEFT JOIN users a ON a.id = e.granted_by
+        WHERE e.user_id = ? ORDER BY e.created_at DESC`,
+      [req.params.id]
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error('Admin extras list error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
+app.post('/api/admin/users/:id/extras', authenticateAdmin, async (req, res) => {
+  const userId = Number(req.params.id);
+  const conn = await getPool().getConnection();
+  try {
+    const [[target]] = await conn.query('SELECT id, email FROM users WHERE id = ?', [userId]);
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    const spec = await validateExtraSpec(req.body, conn);
+    const note = String(req.body.note || '').slice(0, 255) || null;
+    await conn.beginTransaction();
+    await grantExtras(conn, userId, [spec], { source: 'admin', granted_by: req.user.id, note });
+    await conn.commit();
+    await logAudit(req.user.id, 'GRANT_EXTRA',
+      `Gave ${spec.type}${spec.amount ? ' ' + spec.amount : ''}${spec.template_id ? ' ' + spec.template_id : ''} to ${target.email}${note ? ` (${note})` : ''}`);
+    res.json({ success: true, message: 'Extra given.' });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    if (err && err.status) return res.status(err.status).json({ error: err.message });
+    console.error('Admin grant extra error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  } finally {
+    conn.release();
+  }
+});
+
+app.delete('/api/admin/user-extras/:id', authenticateAdmin, async (req, res) => {
+  try {
+    const [r] = await getPool().query(
+      "UPDATE user_extras SET revoked_at = NOW() WHERE id = ? AND revoked_at IS NULL AND type <> 'plan_days'", [req.params.id]
+    );
+    if (r.affectedRows === 0) return res.status(400).json({ error: 'This extra is already removed, or is plan days that were already added.' });
+    await logAudit(req.user.id, 'REVOKE_EXTRA', `Removed extra ID ${req.params.id}`);
+    res.json({ success: true, message: 'Extra removed.' });
+  } catch (err) {
+    console.error('Admin revoke extra error:', err);
     res.status(500).json({ error: 'Internal server error.' });
   }
 });

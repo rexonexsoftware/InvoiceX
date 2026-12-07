@@ -486,10 +486,49 @@ async function createTables() {
         max_uses INT NULL,
         used_count INT NOT NULL DEFAULT 0,
         once_per_user BOOLEAN NOT NULL DEFAULT TRUE,
+        allowed_plan_ids VARCHAR(100) NULL,
+        redeem_without_purchase TINYINT(1) NOT NULL DEFAULT 0,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Coupons table checked/created.');
+
+    // Rewards a promo code carries (copied into user_extras when the code is used)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS coupon_rewards (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        coupon_id INT NOT NULL,
+        type VARCHAR(30) NOT NULL,
+        amount INT NULL,
+        template_id VARCHAR(64) NULL,
+        duration_days INT NULL,
+        CONSTRAINT fk_coupon_rewards_coupon FOREIGN KEY (coupon_id) REFERENCES coupons(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    // Extras given to one customer on top of their plan (admin grants and promo-code rewards)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS user_extras (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        type VARCHAR(30) NOT NULL,
+        amount INT NULL,
+        template_id VARCHAR(64) NULL,
+        used INT NOT NULL DEFAULT 0,
+        expires_at DATETIME NULL,
+        source VARCHAR(20) NOT NULL,
+        coupon_id INT NULL,
+        order_id VARCHAR(64) NULL,
+        granted_by INT NULL,
+        note VARCHAR(255) NULL,
+        revoked_at DATETIME NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_user_extras_user (user_id),
+        INDEX idx_user_extras_order (order_id),
+        CONSTRAINT fk_user_extras_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+    console.log('Coupon rewards and user extras tables checked/created.');
 
     const [existingCoupons] = await pool.query('SELECT id FROM coupons');
     if (existingCoupons.length === 0) {
@@ -640,7 +679,11 @@ async function createTables() {
   }
 }
 
-const MIGRATION_FILES = ['migrations/2026-12-06_security_payments.sql', 'migrations/2026-12-06_account_defaults.sql'];
+const MIGRATION_FILES = [
+  'migrations/2026-12-06_security_payments.sql',
+  'migrations/2026-12-06_account_defaults.sql',
+  'migrations/2026-12-07_user_extras.sql',
+];
 
 async function verifySchema() {
   const requiredColumns = [
@@ -659,6 +702,10 @@ async function verifySchema() {
     ['company_profiles', 'quotation_prefix'],
     ['company_profiles', 'next_invoice_number'],
     ['company_profiles', 'next_quotation_number'],
+    ['coupons', 'allowed_plan_ids'],
+    ['coupons', 'redeem_without_purchase'],
+    ['user_extras', 'expires_at'],
+    ['coupon_rewards', 'duration_days'],
   ];
   const requiredIndexes = [
     ['template_versions', 'uq_template_version'],

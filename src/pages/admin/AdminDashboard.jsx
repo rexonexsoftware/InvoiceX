@@ -4,8 +4,10 @@ import { useDocument } from '../../context/DocumentContext';
 import { motion, AnimatePresence } from 'framer-motion';
 import Navbar from '../../components/Navbar';
 import Footer from '../../components/Footer';
-import { PLAN_TIER_OPTIONS, templateMinTier, requiredPlanLabel } from '../../utils/planAccess';
+import { PLAN_TIER_OPTIONS, templateMinTier, requiredPlanLabel, describeExtra } from '../../utils/planAccess';
 import TemplatePreviewFrame from '../../components/TemplatePreviewFrame';
+import { RewardsEditor, UserExtrasPanel } from './AdminExtras';
+import { rewardToPayload } from '../../utils/extras';
 import BuiltInTemplatePreview from '../../components/BuiltInTemplatePreview';
 import {
   Users,
@@ -38,6 +40,11 @@ import {
   Filter,
   Eye
 } from 'lucide-react';
+
+const emptyCoupon = () => ({
+  code: '', discount_type: 'percent', discount_value: 0, expiry_date: '', is_active: 1, max_uses: '', once_per_user: 1,
+  allowed_plan_ids: [], redeem_without_purchase: 0, rewards: [],
+});
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
@@ -92,7 +99,9 @@ export default function AdminDashboard() {
   const [newTemplateData, setNewTemplateData] = useState({ id: '', name: '', type: 'Invoice', tag: '', description: '', is_premium: 0, min_plan_tier: 0, bg_gradient: '', border_color: '', layout_type: 'gst-invoice', bg_image: '', header_banner: '', footer_banner: '', preview_image: '', html: '', css: '', version: '1.0.0' });
   
   const [showAddCouponModal, setShowAddCouponModal] = useState(false);
-  const [newCouponData, setNewCouponData] = useState({ code: '', discount_type: 'percent', discount_value: 0, expiry_date: '', is_active: 1, max_uses: '', once_per_user: 1 });
+  const [newCouponData, setNewCouponData] = useState(emptyCoupon());
+  const [editingCouponId, setEditingCouponId] = useState(null);
+  const [couponError, setCouponError] = useState('');
   
   const [showAddNotifModal, setShowAddNotifModal] = useState(false);
   const [newNotifData, setNewNotifData] = useState({ title: '', message: '', type: 'info', is_active: 1, target_plan: 'all' });
@@ -381,21 +390,57 @@ export default function AdminDashboard() {
     setShowAddTemplateModal(true);
   };
 
+  const openCouponModal = (coupon = null) => {
+    setCouponError('');
+    setEditingCouponId(coupon ? coupon.id : null);
+    setNewCouponData(coupon ? {
+      code: coupon.code,
+      discount_type: coupon.discount_type,
+      discount_value: Number(coupon.discount_value) || 0,
+      expiry_date: coupon.expiry_date ? (() => {
+        const d = new Date(coupon.expiry_date);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      })() : '',
+      is_active: coupon.is_active,
+      max_uses: coupon.max_uses ?? '',
+      once_per_user: coupon.once_per_user,
+      allowed_plan_ids: coupon.allowed_plan_ids || [],
+      redeem_without_purchase: coupon.redeem_without_purchase ? 1 : 0,
+      rewards: (coupon.rewards || []).map(r => ({
+        type: r.type, amount: r.amount ?? '', template_id: r.template_id || '', duration_days: r.duration_days ?? '',
+      })),
+    } : emptyCoupon());
+    setShowAddCouponModal(true);
+  };
+
   const handleAddCouponSubmit = async (e) => {
     e.preventDefault();
+    setCouponError('');
+    const gift = newCouponData.redeem_without_purchase === 1;
+    const payload = {
+      ...newCouponData,
+      discount_value: gift ? 0 : Number(newCouponData.discount_value) || 0,
+      allowed_plan_ids: gift ? [] : newCouponData.allowed_plan_ids,
+      rewards: newCouponData.rewards.map(rewardToPayload),
+    };
     try {
-      const res = await fetch('/api/admin/coupons', {
-        method: 'POST',
+      const res = await fetch(editingCouponId ? `/api/admin/coupons/${editingCouponId}` : '/api/admin/coupons', {
+        method: editingCouponId ? 'PUT' : 'POST',
         headers: getHeaders(),
-        body: JSON.stringify(newCouponData)
+        body: JSON.stringify(payload)
       });
       if (res.ok) {
         setShowAddCouponModal(false);
-        setNewCouponData({ code: '', discount_type: 'percent', discount_value: 0, expiry_date: '', is_active: 1, max_uses: '', once_per_user: 1 });
+        setEditingCouponId(null);
+        setNewCouponData(emptyCoupon());
         fetchAllData();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setCouponError(data.error || 'Could not save this code.');
       }
     } catch (err) {
       console.error(err);
+      setCouponError('Network error. Try again.');
     }
   };
 
@@ -751,6 +796,8 @@ export default function AdminDashboard() {
                             Back to List
                           </button>
                         </div>
+
+                        <UserExtrasPanel key={selectedUser.id} userId={selectedUser.id} templates={templatesList} />
 
                         {/* Reports Section */}
                         {userBusinessReport ? (
@@ -1152,13 +1199,13 @@ export default function AdminDashboard() {
                 {activeTab === 'coupons' && (
                   <div className="space-y-6">
                     <div className="flex justify-between items-center bg-white border border-slate-200 p-5 rounded-3xl shadow-sm">
-                      <span className="text-xs font-black text-slate-950 uppercase tracking-widest">Active Coupon Codes Ledger</span>
+                      <span className="text-xs font-black text-slate-950 uppercase tracking-widest">Promo &amp; Gift Codes</span>
                       <button
-                        onClick={() => setShowAddCouponModal(true)}
+                        onClick={() => openCouponModal()}
                         className="inline-flex items-center gap-1.5 px-4.5 py-2.5 rounded-xl bg-slate-950 hover:bg-brand-blue text-white text-xs font-bold cursor-pointer transition-colors shadow-sm"
                       >
                         <Plus className="w-4 h-4" />
-                        Create Coupon
+                        Create Code
                       </button>
                     </div>
 
@@ -1168,8 +1215,10 @@ export default function AdminDashboard() {
                           <thead>
                             <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold">
                               <th className="p-4">Coupon Code</th>
-                              <th className="p-4">Discount Type</th>
-                              <th className="p-4">Value</th>
+                              <th className="p-4">Discount</th>
+                              <th className="p-4">Rewards</th>
+                              <th className="p-4">Plans</th>
+                              <th className="p-4">Used</th>
                               <th className="p-4">Expiry Date</th>
                               <th className="p-4">Status</th>
                               <th className="p-4 text-center">Action</th>
@@ -1178,18 +1227,46 @@ export default function AdminDashboard() {
                           <tbody className="divide-y divide-slate-100 text-slate-700 font-semibold">
                             {couponsList.map(c => (
                               <tr key={c.id} className="hover:bg-slate-50/50">
-                                <td className="p-4 font-mono font-bold text-slate-900 select-all uppercase">{c.code}</td>
-                                <td className="p-4 capitalize">{c.discount_type}</td>
-                                <td className="p-4 font-bold text-slate-900">
-                                  {c.discount_type === 'percent' ? `${c.discount_value}%` : `₹${c.discount_value}`}
+                                <td className="p-4">
+                                  <span className="font-mono font-bold text-slate-900 select-all uppercase">{c.code}</span>
+                                  {c.redeem_without_purchase === 1 && (
+                                    <span className="ml-2 inline-block text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider bg-violet-50 text-violet-700">Gift</span>
+                                  )}
                                 </td>
+                                <td className="p-4 font-bold text-slate-900">
+                                  {Number(c.discount_value) > 0
+                                    ? (c.discount_type === 'percent' ? `${Number(c.discount_value)}% off` : `₹${Number(c.discount_value)} off`)
+                                    : <span className="text-slate-400 font-semibold">None</span>}
+                                </td>
+                                <td className="p-4">
+                                  {c.rewards && c.rewards.length > 0 ? (
+                                    <ul className="space-y-0.5">
+                                      {c.rewards.map(r => <li key={r.id} className="text-[11px] text-slate-700">{describeExtra(r)}</li>)}
+                                    </ul>
+                                  ) : <span className="text-slate-400">None</span>}
+                                </td>
+                                <td className="p-4 text-[11px]">
+                                  {c.redeem_without_purchase === 1
+                                    ? <span className="text-slate-400">No purchase needed</span>
+                                    : c.allowed_plan_ids && c.allowed_plan_ids.length > 0
+                                      ? c.allowed_plan_ids.map(id => (plansList.find(p => p.id === id)?.name || `#${id}`).replace(/\s*plan$/i, '')).join(', ')
+                                      : 'Any paid plan'}
+                                </td>
+                                <td className="p-4 text-[11px]">{c.used_count || 0}{c.max_uses ? ` / ${c.max_uses}` : ''}</td>
                                 <td className="p-4 text-slate-450">{c.expiry_date ? new Date(c.expiry_date).toLocaleDateString() : 'Lifetime'}</td>
                                 <td className="p-4">
                                   <span className={`inline-block text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${getStatusBadge(c.is_active === 1 ? 'active' : 'inactive')}`}>
                                     {c.is_active === 1 ? 'Active' : 'Expired/Inactive'}
                                   </span>
                                 </td>
-                                <td className="p-4 text-center">
+                                <td className="p-4 text-center whitespace-nowrap">
+                                  <button
+                                    onClick={() => openCouponModal(c)}
+                                    className="p-1.5 mr-1.5 border border-slate-200 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-900 cursor-pointer"
+                                    title="Edit Code"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </button>
                                   <button
                                     onClick={() => handleDeleteCoupon(c.id)}
                                     className="p-1.5 border border-slate-200 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer"
@@ -2185,9 +2262,9 @@ export default function AdminDashboard() {
       {/* 5. Add Coupon modal */}
       {showAddCouponModal && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl text-left border border-slate-200 animate-fadeIn max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-xl w-full shadow-2xl text-left border border-slate-200 animate-fadeIn max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center mb-6">
-              <h3 className="text-base font-black text-slate-950">Add Discount Coupon</h3>
+              <h3 className="text-base font-black text-slate-950">{editingCouponId ? 'Edit Code' : 'Create Promo or Gift Code'}</h3>
               <button onClick={() => setShowAddCouponModal(false)} className="p-1 rounded-full hover:bg-slate-50 text-slate-400 hover:text-slate-950 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
@@ -2206,6 +2283,26 @@ export default function AdminDashboard() {
                 />
               </div>
 
+              <label className="flex items-start gap-2.5 p-3 border border-slate-200 rounded-2xl cursor-pointer hover:bg-slate-50">
+                <input
+                  type="checkbox"
+                  checked={newCouponData.redeem_without_purchase === 1}
+                  onChange={(e) => setNewCouponData({
+                    ...newCouponData,
+                    redeem_without_purchase: e.target.checked ? 1 : 0,
+                    rewards: e.target.checked ? newCouponData.rewards.filter(r => r.type !== 'plan_days') : newCouponData.rewards,
+                  })}
+                  className="w-4 h-4 mt-0.5 accent-slate-950"
+                />
+                <span>
+                  <span className="block text-[11px] font-bold text-slate-800">Gift code (no purchase needed)</span>
+                  <span className="block text-[10px] font-semibold text-slate-500 mt-0.5">
+                    Customers redeem it on their Account page and get the rewards right away. Gift codes have no discount and can't add plan days.
+                  </span>
+                </span>
+              </label>
+
+              {newCouponData.redeem_without_purchase !== 1 && (
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Discount Type</label>
@@ -2223,11 +2320,57 @@ export default function AdminDashboard() {
                   <input
                     type="number"
                     required
+                    min="0"
+                    step="0.01"
                     value={newCouponData.discount_value}
                     onChange={(e) => setNewCouponData({ ...newCouponData, discount_value: Number(e.target.value) })}
                     className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold text-center"
                   />
                 </div>
+              </div>
+
+              )}
+
+              {newCouponData.redeem_without_purchase !== 1 && plansList.some(p => p.key_name !== 'free') && (
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Works with plans</label>
+                  <div className="flex flex-wrap gap-2">
+                    {plansList.filter(p => p.key_name !== 'free').map(p => {
+                      const on = newCouponData.allowed_plan_ids.includes(p.id);
+                      return (
+                        <label key={p.id} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border cursor-pointer text-[11px] font-bold ${on ? 'border-slate-950 bg-slate-950 text-white' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
+                          <input
+                            type="checkbox"
+                            className="sr-only"
+                            checked={on}
+                            onChange={() => setNewCouponData({
+                              ...newCouponData,
+                              allowed_plan_ids: on
+                                ? newCouponData.allowed_plan_ids.filter(id => id !== p.id)
+                                : [...newCouponData.allowed_plan_ids, p.id],
+                            })}
+                          />
+                          {p.name.replace(/\s*plan$/i, '')}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10px] font-semibold text-slate-400 mt-1">
+                    {newCouponData.allowed_plan_ids.length === 0 ? 'None selected: works with any paid plan.' : 'Only works when buying the selected plans.'}
+                  </p>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                  Rewards {newCouponData.redeem_without_purchase === 1 ? '(required)' : '(given on top of the plan)'}
+                </label>
+                <RewardsEditor
+                  rewards={newCouponData.rewards}
+                  onChange={(rewards) => setNewCouponData({ ...newCouponData, rewards })}
+                  templates={templatesList}
+                  allowPlanDays={newCouponData.redeem_without_purchase !== 1}
+                />
               </div>
 
               <div>
@@ -2263,6 +2406,22 @@ export default function AdminDashboard() {
                 </label>
               </div>
 
+              {editingCouponId && (
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newCouponData.is_active === 1}
+                    onChange={(e) => setNewCouponData({ ...newCouponData, is_active: e.target.checked ? 1 : 0 })}
+                    className="w-4 h-4 accent-slate-950"
+                  />
+                  <span className="text-[11px] font-bold text-slate-600">Active (customers can use this code)</span>
+                </label>
+              )}
+
+              {couponError && (
+                <p className="text-[11px] font-bold px-3 py-2 rounded-xl bg-rose-50 text-rose-600">{couponError}</p>
+              )}
+
               <div className="flex justify-end gap-2.5 pt-4">
                 <button
                   type="button"
@@ -2275,7 +2434,7 @@ export default function AdminDashboard() {
                   type="submit"
                   className="px-6 py-2 bg-slate-950 hover:bg-brand-blue text-white text-xs font-bold rounded-full cursor-pointer transition-colors shadow-sm"
                 >
-                  Create Code
+                  {editingCouponId ? 'Save Changes' : 'Create Code'}
                 </button>
               </div>
             </form>

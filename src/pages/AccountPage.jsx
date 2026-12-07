@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
   ArrowLeft, Crown, Download, FileText, Layout, FolderSync, User, Lock, Building, Receipt,
-  CheckCircle2, AlertTriangle, Upload, Trash2, Hash,
+  CheckCircle2, AlertTriangle, Upload, Trash2, Hash, Gift,
 } from 'lucide-react';
 import { useDocument } from '../context/DocumentContext';
+import { describeExtra } from '../utils/planAccess';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 
@@ -89,8 +90,72 @@ function Stat({ icon: Icon, label, value, sub, tone = 'blue' }) {
   );
 }
 
+// ---------- Extras (given by the admin or a code) + gift-code redemption ----------
+function ExtrasCard({ extras, onRedeemed }) {
+  const [code, setCode] = useState('');
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const redeem = async (e) => {
+    e.preventDefault();
+    if (!code.trim()) return;
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch('/api/account/redeem-code', {
+        method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not redeem this code.');
+      setCode('');
+      setMsg({ kind: 'ok', text: `Redeemed: ${(data.rewards || []).map(r => describeExtra(r)).join(', ')}` });
+      onRedeemed();
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Your extras" subtitle="Bonuses on top of your plan, from InvoiceX or a promo code.">
+      {extras.length === 0 ? (
+        <p className="text-xs text-slate-500 font-semibold">No extras right now.</p>
+      ) : (
+        <ul className="divide-y divide-slate-100">
+          {extras.map(x => (
+            <li key={x.id} className="py-2.5 flex items-center justify-between gap-4">
+              <span className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                <Gift className="w-4 h-4 text-violet-500 shrink-0" />
+                {x.type === 'extra_downloads'
+                  ? `${Math.max(0, x.amount - x.used)} of ${x.amount} extra downloads left`
+                  : describeExtra(x, { withDuration: false })}
+              </span>
+              <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+                {x.expires_at ? `until ${fmtDate(x.expires_at)}` : 'no end date'}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <form onSubmit={redeem} className="mt-5 pt-5 border-t border-slate-100">
+        <label className={labelCls}>Have a gift code?</label>
+        <div className="flex gap-2 max-w-md">
+          <input className={`${inputCls} uppercase`} value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="e.g. WELCOME50" />
+          <button type="submit" disabled={busy || !code.trim()}
+            className="px-4 rounded-xl bg-slate-950 hover:bg-brand-blue disabled:opacity-40 text-white text-xs font-bold cursor-pointer whitespace-nowrap">
+            {busy ? 'Checking…' : 'Redeem'}
+          </button>
+        </div>
+        <p className="text-[10px] text-slate-400 font-semibold mt-1.5">Discount codes for plans are entered in the upgrade window instead.</p>
+        {msg && <div className="mt-3"><Notice kind={msg.kind}>{msg.text}</Notice></div>}
+      </form>
+    </Card>
+  );
+}
+
 // ---------- Plan & usage ----------
-function OverviewTab({ account, onUpgrade }) {
+function OverviewTab({ account, onUpgrade, onRedeemed }) {
   const { plan, usage, templates } = account;
   const unlimited = plan.download_limit === -1;
   const pct = unlimited ? 0 : Math.min(100, (usage.downloads_30d / Math.max(1, plan.download_limit)) * 100);
@@ -142,7 +207,12 @@ function OverviewTab({ account, onUpgrade }) {
               <div className={`h-full rounded-full ${nearLimit ? 'bg-amber-400' : 'bg-brand-cyan'}`} style={{ width: `${pct}%` }} />
             </div>
           )}
-          {nearLimit && (
+          {usage.extra_downloads_remaining > 0 && (
+            <p className="text-[11px] text-brand-cyan font-semibold mt-2">
+              + {usage.extra_downloads_remaining} extra download{usage.extra_downloads_remaining === 1 ? '' : 's'} available. Used automatically once your plan's limit is reached.
+            </p>
+          )}
+          {nearLimit && !usage.extra_downloads_remaining && (
             <p className="text-[11px] text-amber-300 font-semibold mt-2">
               You're close to your download limit. Older downloads stop counting after 30 days, or you can upgrade.
             </p>
@@ -156,6 +226,8 @@ function OverviewTab({ account, onUpgrade }) {
         <Stat icon={FolderSync} label="Drafts" value={usage.drafts} sub="in progress" tone="amber" />
         <Stat icon={Layout} label="Templates" value={`${templates.included} / ${templates.total}`} sub="included in your plan" tone="emerald" />
       </div>
+
+      <ExtrasCard extras={account.extras || []} onRedeemed={onRedeemed} />
 
       <Card title="What your plan includes">
         <ul className="grid sm:grid-cols-2 gap-3 text-xs font-semibold text-slate-700">
@@ -495,12 +567,13 @@ function BillingTab({ payments, onUpgrade }) {
 export default function AccountPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user, setUser, profile, saveProfile, setProfile } = useDocument();
+  const { user, setUser, profile, saveProfile, setProfile, fetchSubscriptionActive } = useDocument();
   const tab = TABS.some(t => t.id === searchParams.get('tab')) ? searchParams.get('tab') : 'overview';
 
   const [account, setAccount] = useState(null);
   const [payments, setPayments] = useState(null);
   const [error, setError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0); // bump to reload plan/usage/extras
 
   useEffect(() => {
     if (!user) navigate('/login');
@@ -515,11 +588,12 @@ export default function AccountPage() {
         setAccount(data);
       })
       .catch(err => setError(err.message));
+    if (reloadKey > 0) return; // payments don't change when extras do
     fetch('/api/account/payments', { headers: authHeaders() })
       .then(r => (r.ok ? r.json() : []))
       .then(setPayments)
       .catch(() => setPayments([]));
-  }, [user]);
+  }, [user, reloadKey]);
 
   // The profile normally loads with the app; fetch it here if it hasn't yet
   const profileLoaded = !!profile;
@@ -572,7 +646,7 @@ export default function AccountPage() {
           <div className="min-w-0">
             {error && <Notice kind="error">{error}</Notice>}
             {!error && !account && <p className="text-xs text-slate-500 font-semibold">Loading your account…</p>}
-            {account && tab === 'overview' && <OverviewTab account={account} onUpgrade={openUpgrade} />}
+            {account && tab === 'overview' && <OverviewTab account={account} onUpgrade={openUpgrade} onRedeemed={() => { setReloadKey(k => k + 1); fetchSubscriptionActive(); }} />}
             {account && tab === 'profile' && <ProfileTab account={account} onNameSaved={handleNameSaved}
               onPasswordSet={() => setAccount(a => ({ ...a, user: { ...a.user, password_set: true } }))} />}
             {tab === 'business' && (profile

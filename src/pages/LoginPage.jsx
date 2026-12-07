@@ -12,6 +12,12 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  // Set when the app signed the user out because their session expired
+  const [notice] = useState(() => {
+    const n = sessionStorage.getItem('invoicex_login_notice') || '';
+    sessionStorage.removeItem('invoicex_login_notice');
+    return n;
+  });
   const [forgotSent, setForgotSent] = useState(false);
 
   React.useEffect(() => {
@@ -151,6 +157,11 @@ export default function LoginPage() {
               <p className="text-xs text-slate-500 mt-1.5 font-semibold">Log in to manage your professional invoices</p>
             </div>
 
+            {notice && !error && (
+              <div className="mb-4 p-3 bg-amber-50 border border-amber-100 rounded-xl text-[11px] font-bold text-amber-700">
+                {notice}
+              </div>
+            )}
             {error && (
               <div className="mb-4 p-3 bg-rose-50 border border-rose-100 rounded-xl text-[11px] font-bold text-rose-600">
                 {error}

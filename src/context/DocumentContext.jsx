@@ -511,6 +511,34 @@ export function DocumentProvider({ children }) {
     localStorage.removeItem('invoicex_draft');
   }, []);
 
+  // When the server says the login is no longer valid (expired, secret changed, account
+  // deleted), sign out once and go to the login page instead of showing raw errors.
+  const logoutRef = React.useRef(logout);
+  useEffect(() => { logoutRef.current = logout; }, [logout]);
+  useEffect(() => {
+    const originalFetch = window.fetch;
+    let handling = false;
+    window.fetch = async (...args) => {
+      const res = await originalFetch(...args);
+      const url = String(args[0]?.url || args[0] || '');
+      if (res.status === 401 && url.includes('/api/') && !url.includes('/api/logout') && !handling) {
+        const body = await res.clone().json().catch(() => null);
+        if (body?.code === 'SESSION_EXPIRED') {
+          handling = true;
+          localStorage.removeItem('invoicex_token'); // so logout doesn't call the server again
+          await logoutRef.current();
+          sessionStorage.setItem('invoicex_login_notice', 'Your session has expired. Please log in again.');
+          window.location.hash = '#/login';
+          handling = false;
+          return new Promise(() => {}); // stop the caller from showing an error for this request
+        }
+      }
+      return res;
+    };
+    return () => { window.fetch = originalFetch; };
+  }, []);
+
+
   const addDocument = useCallback(async (doc) => {
     const token = localStorage.getItem('invoicex_token');
     if (token) {

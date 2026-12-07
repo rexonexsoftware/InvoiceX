@@ -4,7 +4,7 @@ import { Search, ArrowLeft, FileText, ClipboardCopy, ArrowRight, Crown, X, Check
 import { useDocument } from '../context/DocumentContext';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
-import { canUseTemplate, requiredPlanLabel } from '../utils/planAccess';
+import { canUseTemplate, requiredPlanLabel, describeExtra } from '../utils/planAccess';
 import A4Page from '../components/A4Page';
 import { SampleDocument } from '../components/BuiltInTemplatePreview';
 
@@ -45,6 +45,7 @@ export default function TemplatesPage() {
   const [upgradeSuccessMsg, setUpgradeSuccessMsg] = useState('');
   const [pendingTemplateId, setPendingTemplateId] = useState(null);
   const [availablePlans, setAvailablePlans] = useState([]);
+  const [freePlan, setFreePlan] = useState(null); // shown for comparison only, never purchasable
 
   // By default, Invoice category is active
   const [activeCategory, setActiveCategory] = useState(() => {
@@ -63,10 +64,14 @@ export default function TemplatesPage() {
       .then(data => {
         const upgradePlans = data.filter(p => p.key_name !== 'free');
         setAvailablePlans(upgradePlans);
+        setFreePlan(data.find(p => p.key_name === 'free') || null);
         if (upgradePlans.length > 0) {
-          // Default to Pro plan (usually id 3)
-          const proPlan = upgradePlans.find(p => p.key_name === 'pro') || upgradePlans[0];
-          setSelectedPlanId(proPlan.id);
+          // The plan picked on the Pricing section, otherwise Pro
+          const wanted = Number(localStorage.getItem('invoicex_upgrade_plan'));
+          localStorage.removeItem('invoicex_upgrade_plan');
+          const initial = upgradePlans.find(p => p.id === wanted)
+            || upgradePlans.find(p => p.key_name === 'pro') || upgradePlans[0];
+          setSelectedPlanId(initial.id);
         }
       })
       .catch(err => console.error('Failed to load plans:', err));
@@ -280,7 +285,8 @@ export default function TemplatesPage() {
     navigate(`/template-builder/${template.id}`);
   };
 
-  const handleValidateCoupon = async () => {
+  // planId: re-check the code when the customer picks a different plan (codes can be plan-specific)
+  const handleValidateCoupon = async (planId = selectedPlanId) => {
     if (!couponCode) return;
     setCouponError('');
     setCouponSuccess('');
@@ -292,13 +298,18 @@ export default function TemplatesPage() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ code: couponCode })
+        body: JSON.stringify({ code: couponCode, planId })
       });
       const data = await res.json();
       if (res.ok) {
         setCouponDiscount(data.coupon);
-        setCouponSuccess(`Coupon applied! ${data.coupon.discount_value}${data.coupon.discount_type === 'percent' ? '%' : ' INR'} Off`);
+        const off = Number(data.coupon.discount_value) > 0
+          ? `${data.coupon.discount_value}${data.coupon.discount_type === 'percent' ? '%' : ' INR'} off`
+          : '';
+        const extras = (data.coupon.rewards || []).length ? 'extras included' : '';
+        setCouponSuccess(`Code applied: ${[off, extras].filter(Boolean).join(' + ')}`);
       } else {
+        setCouponDiscount(null);
         setCouponError(data.error || 'Invalid coupon code.');
       }
     } catch (err) {
@@ -637,14 +648,43 @@ export default function TemplatesPage() {
 
                 <h3 className="text-2xl font-black tracking-tight leading-tight">Unlock Canva-style Creator Experience</h3>
                 <p className="text-slate-350 text-xs mt-2 font-semibold">Upgrade to access premium templates, configure advanced design controls, and lift monthly download restrictions.</p>
+                {subscription?.plan && (
+                  <p className="mt-4 inline-flex items-center gap-2 text-[11px] font-bold bg-white/10 border border-white/10 rounded-full px-3 py-1">
+                    You're on: <span className="text-brand-cyan">{subscription.plan.name}</span>
+                    {subscription.plan.download_limit !== -1 && (
+                      <span className="text-slate-400 font-semibold">· {subscription.usage?.downloads ?? 0}/{subscription.plan.download_limit} downloads used</span>
+                    )}
+                  </p>
+                )}
                 
                 {/* Plan Options Selector cards */}
                 <div className="mt-8 space-y-4">
+                  {freePlan && (
+                    // Information only: Free can't be bought, and switching to it would forfeit a paid plan
+                    <div className="w-full px-4 py-3 rounded-2xl border border-dashed border-white/10 bg-white/[0.02] flex items-center justify-between gap-4 select-none" aria-disabled="true">
+                      <div>
+                        <p className="font-extrabold text-xs text-slate-300 flex items-center gap-2">
+                          {freePlan.name}
+                          {subscription?.plan?.key_name === 'free' && (
+                            <span className="text-[9px] font-bold uppercase tracking-wide bg-emerald-400/15 text-emerald-300 px-1.5 py-0.5 rounded">Current</span>
+                          )}
+                        </p>
+                        <p className="text-[10px] text-slate-500 mt-0.5 font-semibold">
+                          {freePlan.download_limit === -1 ? 'Unlimited' : `${freePlan.download_limit} monthly`} downloads | Free templates
+                          {subscription?.plan?.key_name !== 'free' && ' · You return to this automatically when a paid plan ends'}
+                        </p>
+                      </div>
+                      <span className="text-sm font-black text-slate-400 tracking-tight shrink-0">₹0</span>
+                    </div>
+                  )}
                   {availablePlans.map(plan => (
                     <button
                       key={plan.id}
                       type="button"
-                      onClick={() => setSelectedPlanId(plan.id)}
+                      onClick={() => {
+                        setSelectedPlanId(plan.id);
+                        if (couponDiscount && plan.id !== selectedPlanId) handleValidateCoupon(plan.id);
+                      }}
                       className={`w-full text-left p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between ${
                         selectedPlanId === plan.id
                           ? 'bg-white/10 border-brand-cyan shadow-lg shadow-brand-cyan/5'
@@ -656,7 +696,12 @@ export default function TemplatesPage() {
                           {selectedPlanId === plan.id && <span className="w-2.5 h-2.5 bg-brand-cyan rounded-full"></span>}
                         </span>
                         <div>
-                          <p className="font-extrabold text-sm">{plan.name}</p>
+                          <p className="font-extrabold text-sm flex items-center gap-2">
+                            {plan.name}
+                            {subscription?.plan?.id === plan.id && (
+                              <span className="text-[9px] font-bold uppercase tracking-wide bg-emerald-400/15 text-emerald-300 px-1.5 py-0.5 rounded">Current · renew</span>
+                            )}
+                          </p>
                           <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">
                             {plan.download_limit === -1 ? 'Unlimited' : `${plan.download_limit} monthly`} downloads | {plan.premium_templates === 1 ? 'Premium templates unlocked' : 'Standard templates only'}
                           </p>
@@ -674,7 +719,7 @@ export default function TemplatesPage() {
               {/* Secure Trust badges */}
               <div className="mt-8 pt-6 border-t border-white/10 flex items-center gap-2.5 text-[10px] text-slate-455 font-semibold">
                 <Lock className="w-3.5 h-3.5 text-brand-cyan" />
-                <span>SSL Encrypted simulated secure payment processing system.</span>
+                <span>Payments are processed securely by Razorpay. We never see your card or UPI details.</span>
               </div>
             </div>
 
@@ -715,7 +760,7 @@ export default function TemplatesPage() {
                       />
                       <button
                         type="button"
-                        onClick={handleValidateCoupon}
+                        onClick={() => handleValidateCoupon()}
                         className="px-4.5 rounded-xl border border-slate-200 text-xs font-bold hover:bg-slate-50 cursor-pointer transition-all"
                       >
                         Apply
@@ -723,6 +768,19 @@ export default function TemplatesPage() {
                     </div>
                     {couponSuccess && <p className="text-[10px] font-bold text-emerald-600 mt-1.5 flex items-center gap-1"><Check className="w-3.5 h-3.5" /> {couponSuccess}</p>}
                     {couponError && <p className="text-[10px] font-bold text-rose-600 mt-1.5">{couponError}</p>}
+                    {couponDiscount?.rewards?.length > 0 && (
+                      <div className="mt-2.5 rounded-xl border border-emerald-100 bg-emerald-50/60 p-3">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 mb-1.5">You also get</p>
+                        <ul className="space-y-1">
+                          {couponDiscount.rewards.map((r, i) => (
+                            <li key={i} className="text-[11px] font-semibold text-emerald-800 flex items-center gap-1.5">
+                              <Sparkles className="w-3 h-3 shrink-0" /> {describeExtra(r)}
+                            </li>
+                          ))}
+                        </ul>
+                        <p className="text-[10px] text-emerald-700/80 font-semibold mt-1.5">Added to your account as soon as the payment succeeds.</p>
+                      </div>
+                    )}
                   </div>
 
                   {/* Secure Razorpay Checkout indicator */}
@@ -740,7 +798,7 @@ export default function TemplatesPage() {
                       <span>Subtotal:</span>
                       <span className="font-bold text-slate-900">₹{getOriginalCost()}</span>
                     </div>
-                    {couponDiscount && (
+                    {couponDiscount && Number(couponDiscount.discount_value) > 0 && (
                       <div className="flex justify-between text-emerald-600">
                         <span>Discount Coupon ({couponDiscount.code}):</span>
                         <span className="font-bold">- ₹{(getOriginalCost() - calculateTotalCost()).toFixed(2)}</span>
@@ -763,7 +821,7 @@ export default function TemplatesPage() {
                           <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                           <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
                         </svg>
-                        Simulating Checkout...
+                        Opening secure checkout...
                       </span>
                     ) : (
                       <>

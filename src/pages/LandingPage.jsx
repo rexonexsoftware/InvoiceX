@@ -1,4 +1,5 @@
-import React from 'react';
+import { useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import Hero from '../components/Hero';
 import Features from '../components/Features';
@@ -7,10 +8,22 @@ import HowItWorks from '../components/HowItWorks';
 import WhyInvoicex from '../components/WhyInvoicex';
 import Testimonials from '../components/Testimonials';
 import FAQ from '../components/FAQ';
+import Pricing from '../components/Pricing';
+import { scrollToSection } from '../utils/sections';
 import FinalCTA from '../components/FinalCTA';
 import Footer from '../components/Footer';
 
 export default function LandingPage() {
+  const location = useLocation();
+
+  // Arriving from a "Pricing" / "Features" / "FAQ" link on another page
+  useEffect(() => {
+    const id = location.state?.scrollTo;
+    if (!id) return;
+    const t = setTimeout(() => scrollToSection(id), 150); // let the sections render first
+    return () => clearTimeout(t);
+  }, [location.state]);
+
   return (
     <div className="w-full min-h-screen bg-white text-slate-900 transition-colors duration-300 font-sans">
       {/* Background grids */}
@@ -37,14 +50,17 @@ export default function LandingPage() {
           {/* Section 6: Testimonials */}
           <Testimonials />
           
-          {/* Section 7: FAQ */}
+          {/* Section 7: Pricing (Free + paid plans, loaded from the database) */}
+          <Pricing />
+
+          {/* Section 8: FAQ */}
           <FAQ />
           
-          {/* Section 8: Call To Action */}
+          {/* Section 9: Call To Action */}
           <FinalCTA />
         </main>
         
-        {/* Section 9: Footer */}
+        {/* Section 10: Footer */}
         <Footer />
       </div>
     </div>

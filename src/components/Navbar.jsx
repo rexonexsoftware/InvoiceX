@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useDocument } from '../context/DocumentContext';
+import { goToSection } from '../utils/sections';
 import { Menu, X, ArrowRight, LogOut, User, LayoutDashboard, FileText, Sun, Moon } from 'lucide-react';
 
 export default function Navbar() {
@@ -31,9 +32,10 @@ export default function Navbar() {
     : [];
 
   const guestNavLinks = [
-    { name: 'Features', path: '/#features', isAnchor: true },
+    { name: 'Features', section: 'features', isAnchor: true },
     { name: 'Templates', path: '/login', isAnchor: false },
-    { name: 'FAQ', path: '/#faq', isAnchor: true }
+    { name: 'Pricing', section: 'pricing', isAnchor: true },
+    { name: 'FAQ', section: 'faq', isAnchor: true }
   ];
 
   return (
@@ -74,7 +76,8 @@ export default function Navbar() {
                   link.isAnchor ? (
                     <a
                       key={link.name}
-                      href={link.path}
+                      href={`#/`}
+                      onClick={(e) => { e.preventDefault(); goToSection(navigate, link.section); }}
                       className="text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors duration-200 relative group"
                     >
                       {link.name}
@@ -237,8 +240,8 @@ export default function Navbar() {
                 link.isAnchor ? (
                   <a
                     key={link.name}
-                    href={link.path}
-                    onClick={() => setMobileMenuOpen(false)}
+                    href={`#/`}
+                    onClick={(e) => { e.preventDefault(); setMobileMenuOpen(false); goToSection(navigate, link.section); }}
                     className="text-base font-semibold text-slate-600 hover:text-slate-900 py-2 border-b border-slate-100"
                   >
                     {link.name}

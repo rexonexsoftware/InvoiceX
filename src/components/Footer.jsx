@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { goToSection } from '../utils/sections';
 
 export default function Footer() {
+  const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [status, setStatus] = useState(null); // 'loading', 'success', 'error'
   const [msg, setMsg] = useState('');
@@ -116,9 +119,9 @@ export default function Footer() {
             <div>
               <h4 className="text-xs font-bold text-white uppercase tracking-wider mb-4">Product</h4>
               <ul className="space-y-3.5 text-xs font-semibold">
-                <li><a href="/#features" className="hover:text-white transition-colors">Features</a></li>
-                <li><a href="/templates" className="hover:text-white transition-colors">Templates</a></li>
-                <li><a href="/#pricing" className="hover:text-white transition-colors">Pricing</a></li>
+                <li><button type="button" onClick={() => goToSection(navigate, 'features')} className="hover:text-white transition-colors cursor-pointer">Features</button></li>
+                <li><Link to="/templates" className="hover:text-white transition-colors">Templates</Link></li>
+                <li><button type="button" onClick={() => goToSection(navigate, 'pricing')} className="hover:text-white transition-colors cursor-pointer">Pricing</button></li>
               </ul>
             </div>
             <div>
