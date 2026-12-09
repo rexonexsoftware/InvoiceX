@@ -7,7 +7,7 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { initDB, getPool } from './db.js';
+import { initDB, getPool, isDuplicateKey, insertSql } from './db.js';
 import { initMonitoring, requestContext, errorHandler, recordError, safeUrl } from './monitor.js';
 import { runBackup, listBackups, BACKUP_DIR } from './backup.js';
 import Razorpay from 'razorpay';
@@ -88,6 +88,12 @@ app.use(express.json({
 }));
 app.use(express.urlencoded({ limit: '15mb', extended: true }));
 app.use('/public', express.static('public'));
+
+// Record ids that are numbers: anything else is simply "not found" (PostgreSQL would reject it as the wrong type)
+const NUMERIC_ID_ROUTES = /^\/api\/(customers|products|account\/payments|admin\/(coupons|notifications|users|support-tickets|payments|user-extras|newsletter-subscribers|plans))\//;
+const isRecordId = (v) => /^\d{1,9}$/.test(String(v));
+app.param('id', (req, res, next, id) => (NUMERIC_ID_ROUTES.test(req.path) && !isRecordId(id) ? res.status(404).json({ error: 'Not found.' }) : next()));
+app.param('paymentId', (req, res, next, id) => (isRecordId(id) ? next() : res.status(404).json({ error: 'Not found.' })));
 
 // Request logging middleware
 app.use((req, res, next) => {
@@ -195,7 +201,7 @@ async function issueAuthToken(userId, purpose) {
   const pool = getPool();
   await pool.query('UPDATE auth_tokens SET used_at = NOW() WHERE user_id = ? AND purpose = ? AND used_at IS NULL', [userId, purpose]);
   await pool.query(
-    'INSERT INTO auth_tokens (user_id, purpose, token_hash, expires_at) VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE))',
+    `INSERT INTO auth_tokens (user_id, purpose, token_hash, expires_at) VALUES (?, ?, ?, (NOW() + ?::int * INTERVAL '1 minute'))`,
     [userId, purpose, sha256(raw), TOKEN_TTL_MIN[purpose]]
   );
   return raw;
@@ -204,8 +210,8 @@ async function issueAuthToken(userId, purpose) {
 // At most one email per minute and five per hour, per account and purpose
 async function emailThrottled(userId, purpose) {
   const [[r]] = await getPool().query(
-    `SELECT SUM(created_at > DATE_SUB(NOW(), INTERVAL 1 MINUTE)) AS lastMin,
-            SUM(created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)) AS lastHour
+    `SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 minute') AS lastMin,
+            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 hour') AS lastHour
        FROM auth_tokens WHERE user_id = ? AND purpose = ?`, [userId, purpose]
   );
   return Number(r.lastMin) > 0 || Number(r.lastHour) >= 5;
@@ -495,21 +501,21 @@ async function getEffectiveSubscription(userId) {
 // payment records. The business logo is copied into every document it appears on; copies
 // that match the saved logo are not counted again, so it only counts once.
 const MB = 1024 * 1024;
-const logoCopySql = (alias) => `IF(cp.logo IS NOT NULL AND JSON_VALID(${alias}.data)
-  AND JSON_UNQUOTE(JSON_EXTRACT(${alias}.data, '$.company.logo')) = cp.logo COLLATE utf8mb4_bin, LENGTH(cp.logo), 0)`;
+const logoCopySql = (alias) => `(CASE WHEN cp.logo IS NULL OR NOT (${alias}.data IS JSON OBJECT) THEN 0
+  WHEN (${alias}.data::jsonb #>> '{company,logo}') = cp.logo THEN OCTET_LENGTH(cp.logo) ELSE 0 END)`;
 
 async function storageUsage(userId) {
   const [[r]] = await getPool().query(
     `SELECT
-       (SELECT COALESCE(SUM(LENGTH(d.data) - ${logoCopySql('d')}), 0)
+       (SELECT COALESCE(SUM(OCTET_LENGTH(d.data) - ${logoCopySql('d')}), 0)
           FROM documents d LEFT JOIN company_profiles cp ON cp.user_id = d.user_id WHERE d.user_id = ?) AS documents,
-       (SELECT COALESCE(SUM(LENGTH(d.data) - ${logoCopySql('d')}), 0)
+       (SELECT COALESCE(SUM(OCTET_LENGTH(d.data) - ${logoCopySql('d')}), 0)
           FROM drafts d LEFT JOIN company_profiles cp ON cp.user_id = d.user_id WHERE d.user_id = ?) AS drafts,
-       (SELECT COALESCE(LENGTH(logo), 0) + COALESCE(LENGTH(signature), 0) FROM company_profiles WHERE user_id = ?) AS branding,
-       (SELECT COALESCE(SUM(LENGTH(CONCAT_WS('', name, company_name, email, phone, gstin, address, shipping_address, state, notes))), 0)
+       (SELECT COALESCE(OCTET_LENGTH(logo), 0) + COALESCE(OCTET_LENGTH(signature), 0) FROM company_profiles WHERE user_id = ?) AS branding,
+       (SELECT COALESCE(SUM(OCTET_LENGTH(CONCAT_WS('', name, company_name, email, phone, gstin, address, shipping_address, state, notes))), 0)
           FROM customers WHERE user_id = ?) AS customers,
-       (SELECT COALESCE(SUM(LENGTH(CONCAT_WS('', name, description, hsn_code)) + 16), 0) FROM products WHERE user_id = ?) AS products,
-       (SELECT COALESCE(SUM(LENGTH(CONCAT_WS('', method, reference, note)) + 32), 0) FROM document_payments WHERE user_id = ?) AS payments`,
+       (SELECT COALESCE(SUM(OCTET_LENGTH(CONCAT_WS('', name, description, hsn_code)) + 16), 0) FROM products WHERE user_id = ?) AS products,
+       (SELECT COALESCE(SUM(OCTET_LENGTH(CONCAT_WS('', method, reference, note)) + 32), 0) FROM document_payments WHERE user_id = ?) AS payments`,
     [userId, userId, userId, userId, userId, userId]
   );
   const parts = Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Math.max(0, Number(v) || 0)]));
@@ -557,7 +563,7 @@ async function storedDocBytes(userId, json) {
 }
 async function existingDocBytes(table, userId, id) {
   const [[row]] = await getPool().query(
-    `SELECT LENGTH(d.data) - ${logoCopySql('d')} AS bytes
+    `SELECT OCTET_LENGTH(d.data) - ${logoCopySql('d')} AS bytes
        FROM ${table} d LEFT JOIN company_profiles cp ON cp.user_id = d.user_id WHERE d.user_id = ? AND d.id = ?`,
     [userId, id]
   );
@@ -691,9 +697,9 @@ async function grantExtras(conn, userId, specs, meta) {
     if (spec.type === 'plan_days') {
       // Only a running paid plan can be extended
       const [r] = await conn.query(
-        `UPDATE user_subscriptions us JOIN subscription_plans sp ON sp.id = us.plan_id
-            SET us.ends_at = DATE_ADD(us.ends_at, INTERVAL ? DAY)
-          WHERE us.user_id = ? AND sp.key_name <> 'free' AND us.ends_at IS NOT NULL AND us.ends_at > NOW()`,
+        `UPDATE user_subscriptions us SET ends_at = (us.ends_at + ?::int * INTERVAL '1 day')
+           FROM subscription_plans sp
+          WHERE sp.id = us.plan_id AND us.user_id = ? AND sp.key_name <> 'free' AND us.ends_at IS NOT NULL AND us.ends_at > NOW()`,
         [spec.amount, userId]
       );
       if (r.affectedRows === 0) {
@@ -701,7 +707,7 @@ async function grantExtras(conn, userId, specs, meta) {
         continue; // nothing to extend: skip quietly for codes
       }
     }
-    const expiresSql = spec.duration_days ? 'DATE_ADD(NOW(), INTERVAL ? DAY)' : 'NULL';
+    const expiresSql = spec.duration_days ? `(NOW() + ?::int * INTERVAL '1 day')` : 'NULL';
     const params = [userId, spec.type, spec.amount, spec.template_id];
     if (spec.duration_days) params.push(spec.duration_days);
     params.push(meta.source, meta.coupon_id || null, meta.order_id || null, meta.granted_by || null, meta.note || null);
@@ -923,7 +929,7 @@ app.post('/api/register', authRateLimit, async (req, res) => {
     );
 
     // Link user to Free Plan subscription
-    const [freePlans] = await pool.query('SELECT id FROM subscription_plans WHERE key_name = "free"');
+    const [freePlans] = await pool.query("SELECT id FROM subscription_plans WHERE key_name = 'free'");
     if (freePlans.length > 0) {
       await pool.query(
         'INSERT INTO user_subscriptions (user_id, plan_id, status) VALUES (?, ?, ?)',
@@ -1032,7 +1038,7 @@ app.post('/api/login-google', authRateLimit, async (req, res) => {
       );
 
       // Link user to Free Plan subscription
-      const [freePlans] = await pool.query('SELECT id FROM subscription_plans WHERE key_name = "free"');
+      const [freePlans] = await pool.query("SELECT id FROM subscription_plans WHERE key_name = 'free'");
       if (freePlans.length > 0) {
         await pool.query(
           'INSERT INTO user_subscriptions (user_id, plan_id, status) VALUES (?, ?, ?)',
@@ -1052,7 +1058,7 @@ app.post('/api/login-google', authRateLimit, async (req, res) => {
         // set by someone else who signed up with this address, so it is cleared and their sessions end.
         const junk = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), await bcrypt.genSalt(10));
         await pool.query(
-          'UPDATE users SET email_verified = 1, password = ?, password_set = 0, password_changed_at = DATE_SUB(NOW(), INTERVAL 1 SECOND) WHERE id = ?',
+          `UPDATE users SET email_verified = 1, password = ?, password_set = 0, password_changed_at = (NOW() - INTERVAL '1 second') WHERE id = ?`,
           [junk, dbUser.id]
         );
         dbUser.email_verified = 1;
@@ -1083,7 +1089,7 @@ app.post('/api/login/2fa', authRateLimit, async (req, res) => {
     const used = await consumeSecondFactor(user.id, code);
     if (!used) return res.status(400).json({ error: 'That code is not right. Enter the 6-digit code from your authenticator app, or one of your backup codes.' });
     if (used === 'backup') {
-      const [[u2]] = await getPool().query('SELECT JSON_LENGTH(totp_backup_codes) AS left_ FROM users WHERE id = ?', [user.id]);
+      const [[u2]] = await getPool().query('SELECT jsonb_array_length(totp_backup_codes) AS left_ FROM users WHERE id = ?', [user.id]);
       securityAlert(user, 'A backup code was used to sign in', 'A backup code was used',
         [`Someone signed in to your account with one of your two-factor backup codes. You have <strong>${Number(u2?.left_) || 0}</strong> backup codes left.`]);
     }
@@ -1102,7 +1108,7 @@ app.post('/api/login/2fa', authRateLimit, async (req, res) => {
 app.get('/api/account/security', authenticateToken, async (req, res) => {
   try {
     const [[u]] = await getPool().query(
-      'SELECT totp_enabled, JSON_LENGTH(totp_backup_codes) AS backup_left, sessions_revoked_at, password_set FROM users WHERE id = ?', [req.user.id]
+      'SELECT totp_enabled, jsonb_array_length(totp_backup_codes) AS backup_left, sessions_revoked_at, password_set FROM users WHERE id = ?', [req.user.id]
     );
     const [logins] = await getPool().query(
       'SELECT ip_address, user_agent, method, logged_in_at FROM login_history WHERE user_id = ? ORDER BY logged_in_at DESC, id DESC LIMIT 15', [req.user.id]
@@ -1206,7 +1212,7 @@ app.post('/api/account/2fa/backup-codes', authenticateToken, authRateLimit, asyn
 // Signs out every other device; this one gets a fresh session
 app.post('/api/account/logout-all', authenticateToken, async (req, res) => {
   try {
-    await getPool().query('UPDATE users SET sessions_revoked_at = NOW(3) WHERE id = ?', [req.user.id]);
+    await getPool().query('UPDATE users SET sessions_revoked_at = NOW() WHERE id = ?', [req.user.id]);
     await logAudit(req.user.id, 'LOGOUT_ALL', 'Signed out of all other devices');
     res.json({ success: true, message: 'All other devices have been signed out.', token: signUserToken(req.user) });
   } catch (err) {
@@ -1247,7 +1253,7 @@ app.get('/api/account/export', authenticateToken, exportLimit, async (req, res) 
   const pool = getPool();
   const uid = req.user.id;
   const q = async (sql) => (await pool.query(sql, [uid]))[0];
-  const day = (col) => `DATE_FORMAT(${col}, '%Y-%m-%d') AS ${col.split('.').pop()}`;
+  const day = (col) => `TO_CHAR(${col}, 'YYYY-MM-DD') AS ${col.split('.').pop()}`;
   try {
     const [[u]] = await pool.query('SELECT name, email, email_verified, totp_enabled, trial_used_at, created_at FROM users WHERE id = ?', [uid]);
     const plan = await getEffectiveSubscription(uid);
@@ -1543,7 +1549,7 @@ async function getProfileRow(userId) {
   let [rows] = await pool.query('SELECT * FROM company_profiles WHERE user_id = ?', [userId]);
   if (rows.length === 0) {
     await pool.query(
-      'INSERT IGNORE INTO company_profiles (user_id, name, email) SELECT id, name, email FROM users WHERE id = ?',
+      'INSERT INTO company_profiles (user_id, name, email) SELECT id, name, email FROM users WHERE id = ? ON CONFLICT (user_id) DO NOTHING',
       [userId]
     );
     [rows] = await pool.query('SELECT * FROM company_profiles WHERE user_id = ?', [userId]);
@@ -1685,10 +1691,10 @@ app.get('/api/account', authenticateToken, async (req, res) => {
     const days = await trialDays();
     const [[proPlan]] = await pool.query("SELECT name FROM subscription_plans WHERE key_name = 'pro'");
     const [[dl]] = await pool.query(
-      'SELECT COUNT(*) AS c FROM download_logs WHERE user_id = ? AND downloaded_at > DATE_SUB(NOW(), INTERVAL 30 DAY)', [req.user.id]
+      `SELECT COUNT(*) AS c FROM download_logs WHERE user_id = ? AND downloaded_at > (NOW() - INTERVAL '30 day')`, [req.user.id]
     );
     const [[docs]] = await pool.query(
-      `SELECT COUNT(*) AS total, SUM(type = 'invoice') AS invoices, SUM(type = 'quotation') AS quotations
+      `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE type = 'invoice') AS invoices, COUNT(*) FILTER (WHERE type = 'quotation') AS quotations
          FROM documents WHERE user_id = ?`, [req.user.id]
     );
     const [[drafts]] = await pool.query('SELECT COUNT(*) AS c FROM drafts WHERE user_id = ?', [req.user.id]);
@@ -1830,9 +1836,9 @@ app.get('/api/documents', authenticateToken, async (req, res) => {
   try {
     const [docs] = await pool.query(
       `SELECT id, title, type, number, clientName, customer_id, amount, amount_paid,
-              DATE_FORMAT(date, "%Y-%m-%d") as date, 
-              DATE_FORMAT(due_date, "%Y-%m-%d") as due_date,
-              DATE_FORMAT(validity_date, "%Y-%m-%d") as validity_date,
+              TO_CHAR(date, 'YYYY-MM-DD') as date, 
+              TO_CHAR(due_date, 'YYYY-MM-DD') as due_date,
+              TO_CHAR(validity_date, 'YYYY-MM-DD') as validity_date,
               status, payment_terms, converted_from, gst_enabled, place_of_supply,
               cgst_amount, sgst_amount, igst_amount, data, templateId, created_at 
        FROM documents WHERE user_id = ? ORDER BY created_at DESC`,
@@ -1972,27 +1978,27 @@ app.post('/api/documents', authenticateToken, async (req, res) => {
         gst_enabled, place_of_supply, cgst_amount, sgst_amount, igst_amount, data, templateId
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE
-        title = VALUES(title),
-        type = VALUES(type),
-        number = VALUES(number),
-        clientName = VALUES(clientName),
-        customer_id = VALUES(customer_id),
-        amount = VALUES(amount),
-        amount_paid = VALUES(amount_paid),
-        date = VALUES(date),
-        due_date = VALUES(due_date),
-        validity_date = VALUES(validity_date),
-        status = VALUES(status),
-        payment_terms = VALUES(payment_terms),
-        converted_from = VALUES(converted_from),
-        gst_enabled = VALUES(gst_enabled),
-        place_of_supply = VALUES(place_of_supply),
-        cgst_amount = VALUES(cgst_amount),
-        sgst_amount = VALUES(sgst_amount),
-        igst_amount = VALUES(igst_amount),
-        data = VALUES(data),
-        templateId = VALUES(templateId)
+      ON CONFLICT (user_id, id) DO UPDATE SET
+        title = EXCLUDED.title,
+        type = EXCLUDED.type,
+        number = EXCLUDED.number,
+        clientName = EXCLUDED.clientName,
+        customer_id = EXCLUDED.customer_id,
+        amount = EXCLUDED.amount,
+        amount_paid = EXCLUDED.amount_paid,
+        date = EXCLUDED.date,
+        due_date = EXCLUDED.due_date,
+        validity_date = EXCLUDED.validity_date,
+        status = EXCLUDED.status,
+        payment_terms = EXCLUDED.payment_terms,
+        converted_from = EXCLUDED.converted_from,
+        gst_enabled = EXCLUDED.gst_enabled,
+        place_of_supply = EXCLUDED.place_of_supply,
+        cgst_amount = EXCLUDED.cgst_amount,
+        sgst_amount = EXCLUDED.sgst_amount,
+        igst_amount = EXCLUDED.igst_amount,
+        data = EXCLUDED.data,
+        templateId = EXCLUDED.templateId
     `, [
       id,
       req.user.id,
@@ -2057,7 +2063,7 @@ const cleanText = (v, max) => {
   const t = String(v ?? '').trim();
   return t ? t.slice(0, max) : null;
 };
-const isDupEntry = (err) => err && err.code === 'ER_DUP_ENTRY';
+const isDupEntry = isDuplicateKey;
 
 // Shape used by the app: the same field names as the invoice's "Billed to" block
 const customerJson = (c) => ({
@@ -2114,7 +2120,7 @@ const CUSTOMER_STATS_SQL = `
   SELECT c.*, COUNT(d.id) AS docs,
          COALESCE(SUM(CASE WHEN d.type = 'invoice' AND d.status <> 'Cancelled' THEN d.amount ELSE 0 END), 0) AS invoiced,
          COALESCE(SUM(CASE WHEN d.type = 'invoice' AND d.status <> 'Cancelled' THEN d.amount - d.amount_paid ELSE 0 END), 0) AS outstanding,
-         DATE_FORMAT(MAX(d.date), '%Y-%m-%d') AS last_date
+         TO_CHAR(MAX(d.date), 'YYYY-MM-DD') AS last_date
     FROM customers c
     LEFT JOIN documents d ON d.customer_id = c.id AND d.user_id = c.user_id
    WHERE c.user_id = ?`;
@@ -2134,7 +2140,7 @@ app.get('/api/customers/:id', authenticateToken, async (req, res) => {
     const [[c]] = await getPool().query(`${CUSTOMER_STATS_SQL} AND c.id = ? GROUP BY c.id`, [req.user.id, req.params.id]);
     if (!c) return res.status(404).json({ error: 'Customer not found.' });
     const [docs] = await getPool().query(
-      `SELECT id, type, number, amount, amount_paid, DATE_FORMAT(date, '%Y-%m-%d') AS date, DATE_FORMAT(due_date, '%Y-%m-%d') AS due_date,
+      `SELECT id, type, number, amount, amount_paid, TO_CHAR(date, 'YYYY-MM-DD') AS date, TO_CHAR(due_date, 'YYYY-MM-DD') AS due_date,
               status, templateId, data
          FROM documents WHERE user_id = ? AND customer_id = ? ORDER BY date DESC, created_at DESC`,
       [req.user.id, c.id]
@@ -2166,7 +2172,7 @@ app.post('/api/customers', authenticateToken, async (req, res) => {
     if (n >= MAX_CUSTOMERS) return res.status(400).json({ error: `You can save up to ${MAX_CUSTOMERS} customers.` });
     const full = await checkStorage(req.user, Buffer.byteLength(Object.values(row).filter(v => v != null).join('')));
     if (full) return res.status(full.status).json(full.body);
-    const [r] = await pool.query('INSERT INTO customers SET ?', [{ ...row, user_id: req.user.id }]);
+    const [r] = await pool.query(...insertSql('customers', { ...row, user_id: req.user.id }));
     const [[c]] = await pool.query('SELECT * FROM customers WHERE id = ?', [r.insertId]);
     res.status(201).json({ customer: customerJson(c) });
   } catch (err) {
@@ -2222,7 +2228,7 @@ async function linkCustomer(userId, client) {
     if (n >= MAX_CUSTOMERS) return null;
     const { row } = customerFields(client, false);
     try {
-      const [r] = await pool.query('INSERT INTO customers SET ?', [{ ...row, user_id: userId }]);
+      const [r] = await pool.query(...insertSql('customers', { ...row, user_id: userId }));
       return r.insertId;
     } catch (err) {
       if (!isDupEntry(err)) throw err;
@@ -2287,7 +2293,7 @@ app.post('/api/products', authenticateToken, async (req, res) => {
     if (n >= MAX_PRODUCTS) return res.status(400).json({ error: `You can save up to ${MAX_PRODUCTS} products and services.` });
     const full = await checkStorage(req.user, 16 + Buffer.byteLength(Object.values(row).filter(v => v != null).join('')));
     if (full) return res.status(full.status).json(full.body);
-    const [r] = await pool.query('INSERT INTO products SET ?', [{ ...row, user_id: req.user.id }]);
+    const [r] = await pool.query(...insertSql('products', { ...row, user_id: req.user.id }));
     const [[p]] = await pool.query('SELECT * FROM products WHERE id = ?', [r.insertId]);
     res.status(201).json({ product: productJson(p) });
   } catch (err) {
@@ -2361,7 +2367,7 @@ async function paymentTotals(conn, userId, docId) {
 // After a payment is added or deleted: the invoice's paid amount, balance and status follow the records
 async function syncPayments(conn, userId, docId) {
   const [[doc]] = await conn.query(
-    'SELECT type, amount, status, data, DATE_FORMAT(due_date, "%Y-%m-%d") AS due_date FROM documents WHERE user_id = ? AND id = ? FOR UPDATE',
+    `SELECT type, amount, status, data, TO_CHAR(due_date, 'YYYY-MM-DD') AS due_date FROM documents WHERE user_id = ? AND id = ? FOR UPDATE`,
     [userId, docId]
   );
   if (!doc) return null;
@@ -2398,13 +2404,13 @@ async function loadInvoiceWithPayments(userId, docId) {
   const pool = getPool();
   const [[doc]] = await pool.query(
     `SELECT id, type, number, clientName, amount, amount_paid, status, templateId, data,
-            DATE_FORMAT(date, '%Y-%m-%d') AS date, DATE_FORMAT(due_date, '%Y-%m-%d') AS due_date
+            TO_CHAR(date, 'YYYY-MM-DD') AS date, TO_CHAR(due_date, 'YYYY-MM-DD') AS due_date
        FROM documents WHERE user_id = ? AND id = ?`,
     [userId, docId]
   );
   if (!doc) return null;
   const [payments] = await pool.query(
-    `SELECT id, receipt_seq, amount, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, method, reference, note, created_at
+    `SELECT id, receipt_seq, amount, TO_CHAR(paid_on, 'YYYY-MM-DD') AS paid_on, method, reference, note, created_at
        FROM document_payments WHERE user_id = ? AND document_id = ? ORDER BY paid_on, id`,
     [userId, docId]
   );
@@ -2475,7 +2481,8 @@ app.post('/api/documents/:id/payments', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: `That is more than the balance due (₹${balance.toLocaleString('en-IN')}).` });
     }
     // Receipt numbers run per account; the unique key protects against two at once
-    const [[{ seq }]] = await conn.query('SELECT COALESCE(MAX(receipt_seq), 0) + 1 AS seq FROM document_payments WHERE user_id = ? FOR UPDATE', [req.user.id]);
+    await conn.query('SELECT pg_advisory_xact_lock(1, ?::int)', [req.user.id]); // one receipt number at a time per account
+    const [[{ seq }]] = await conn.query('SELECT COALESCE(MAX(receipt_seq), 0) + 1 AS seq FROM document_payments WHERE user_id = ?', [req.user.id]);
     const [r] = await conn.query(
       'INSERT INTO document_payments (user_id, document_id, receipt_seq, amount, paid_on, method, reference, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       [req.user.id, req.params.id, seq, amount, paidOn, method, reference, note]
@@ -2539,7 +2546,7 @@ app.post('/api/documents/:id/payments/:paymentId/email', authenticateToken, requ
     const payment = result?.payments.find(p => String(p.id) === String(req.params.paymentId));
     if (!payment) return res.status(404).json({ error: 'Payment not found.' });
     const [[{ c }]] = await pool.query(
-      'SELECT COUNT(*) AS c FROM document_emails WHERE user_id = ? AND created_at > DATE_SUB(NOW(), INTERVAL 1 DAY)', [req.user.id]
+      `SELECT COUNT(*) AS c FROM document_emails WHERE user_id = ? AND created_at > (NOW() - INTERVAL '1 day')`, [req.user.id]
     );
     if (c >= EMAILS_PER_DAY) return res.status(429).json({ error: `You can send up to ${EMAILS_PER_DAY} emails a day. Please try again tomorrow.` });
 
@@ -2743,7 +2750,7 @@ app.post('/api/documents/:id/email', authenticateToken, requireVerifiedEmail, as
 
     // Protects the sending reputation of the service: a daily cap per customer
     const [[{ c }]] = await pool.query(
-      'SELECT COUNT(*) AS c FROM document_emails WHERE user_id = ? AND created_at > DATE_SUB(NOW(), INTERVAL 1 DAY)', [req.user.id]
+      `SELECT COUNT(*) AS c FROM document_emails WHERE user_id = ? AND created_at > (NOW() - INTERVAL '1 day')`, [req.user.id]
     );
     if (c >= EMAILS_PER_DAY) return res.status(429).json({ error: `You can send up to ${EMAILS_PER_DAY} emails a day. Please try again tomorrow.` });
 
@@ -2788,7 +2795,7 @@ app.get('/api/drafts', authenticateToken, async (req, res) => {
   const pool = getPool();
   try {
     const [drafts] = await pool.query(
-      'SELECT id, title, type, DATE_FORMAT(date, "%Y-%m-%d") as date, templateId, data, created_at, updated_at FROM drafts WHERE user_id = ? ORDER BY updated_at DESC',
+      `SELECT id, title, type, TO_CHAR(date, 'YYYY-MM-DD') as date, templateId, data, created_at, updated_at FROM drafts WHERE user_id = ? ORDER BY updated_at DESC`,
       [req.user.id]
     );
 
@@ -2828,12 +2835,12 @@ app.post('/api/drafts', authenticateToken, async (req, res) => {
     await pool.query(`
       INSERT INTO drafts (id, user_id, title, type, date, templateId, data)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE
-        title = VALUES(title),
-        type = VALUES(type),
-        date = VALUES(date),
-        templateId = VALUES(templateId),
-        data = VALUES(data)
+      ON CONFLICT (user_id, id) DO UPDATE SET
+        title = EXCLUDED.title,
+        type = EXCLUDED.type,
+        date = EXCLUDED.date,
+        templateId = EXCLUDED.templateId,
+        data = EXCLUDED.data
     `, [id, req.user.id, title, type, date, templateId, serializedData]);
 
     res.json({ success: true, message: 'Draft saved successfully.' });
@@ -2915,7 +2922,7 @@ app.post('/api/documents/convert/:quotationId', authenticateToken, async (req, r
     invoiceData.totals = calculated.totals;
     invoiceData.items = calculated.items;
 
-    await pool.query('UPDATE documents SET status = "Converted" WHERE id = ? AND user_id = ?', [quotationId, req.user.id]);
+    await pool.query("UPDATE documents SET status = 'Converted' WHERE id = ? AND user_id = ?", [quotationId, req.user.id]);
 
     const draftId = `draft-${invoiceDocId}`;
     const serializedData = JSON.stringify(invoiceData);
@@ -2923,12 +2930,12 @@ app.post('/api/documents/convert/:quotationId', authenticateToken, async (req, r
     await pool.query(`
       INSERT INTO drafts (id, user_id, title, type, date, templateId, data)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE
-        title = VALUES(title),
-        type = VALUES(type),
-        date = VALUES(date),
-        templateId = VALUES(templateId),
-        data = VALUES(data)
+      ON CONFLICT (user_id, id) DO UPDATE SET
+        title = EXCLUDED.title,
+        type = EXCLUDED.type,
+        date = EXCLUDED.date,
+        templateId = EXCLUDED.templateId,
+        data = EXCLUDED.data
     `, [
       draftId,
       req.user.id,
@@ -2984,7 +2991,7 @@ app.get('/api/admin/errors', authenticateAdmin, async (req, res) => {
         ORDER BY e.last_seen DESC LIMIT 200`
     );
     const [[counts]] = await getPool().query(
-      `SELECT SUM(resolved_at IS NULL) AS open_, SUM(resolved_at IS NULL AND last_seen > DATE_SUB(NOW(), INTERVAL 1 DAY)) AS today
+      `SELECT COUNT(*) FILTER (WHERE resolved_at IS NULL) AS open_, COUNT(*) FILTER (WHERE resolved_at IS NULL AND last_seen > NOW() - INTERVAL '1 day') AS today
          FROM error_logs`
     );
     res.json({ errors: rows, open: Number(counts.open_ || 0), last24h: Number(counts.today || 0), backup: await lastBackupInfo() });
@@ -3027,7 +3034,7 @@ app.patch('/api/documents/:id/status', authenticateToken, async (req, res) => {
   const { status } = req.body;
   const pool = getPool();
   try {
-    const [[doc]] = await pool.query('SELECT type, amount, amount_paid, status, data, DATE_FORMAT(due_date, "%Y-%m-%d") AS due_date FROM documents WHERE id = ? AND user_id = ?', [id, req.user.id]);
+    const [[doc]] = await pool.query(`SELECT type, amount, amount_paid, status, data, TO_CHAR(due_date, 'YYYY-MM-DD') AS due_date FROM documents WHERE id = ? AND user_id = ?`, [id, req.user.id]);
     if (!doc) return res.status(404).json({ error: 'Document not found.' });
     if (!(DOC_STATUSES[doc.type] || []).includes(status)) return res.status(400).json({ error: 'Invalid status.' });
     if (doc.type === 'invoice' && status === 'Overdue') {
@@ -3202,7 +3209,7 @@ app.get('/api/subscriptions/active', authenticateToken, async (req, res) => {
     // Calculate downloads count in current billing cycle (last 30 days)
     const [downloads] = await pool.query(
       `SELECT COUNT(*) as count FROM download_logs 
-       WHERE user_id = ? AND downloaded_at > DATE_SUB(NOW(), INTERVAL 30 DAY)`,
+       WHERE user_id = ? AND downloaded_at > (NOW() - INTERVAL '30 day')`,
       [req.user.id]
     );
 
@@ -3257,7 +3264,7 @@ async function consumeDownload(user, documentId, format, templateId) {
   }
 
   const [[{ count }]] = await pool.query(
-    'SELECT COUNT(*) AS count FROM download_logs WHERE user_id = ? AND downloaded_at > DATE_SUB(NOW(), INTERVAL 30 DAY)',
+    `SELECT COUNT(*) AS count FROM download_logs WHERE user_id = ? AND downloaded_at > (NOW() - INTERVAL '30 day')`,
     [user.id]
   );
   // Over the plan's limit: use one download from an extra-download pack, if there is one
@@ -3291,7 +3298,7 @@ app.post('/api/downloads/check-and-log', authenticateToken, async (req, res) => 
 async function resolveCoupon(code, userId, opts = {}) {
   const pool = getPool();
   const [coupons] = await pool.query(
-    'SELECT * FROM coupons WHERE code = ? AND is_active = 1 AND (expiry_date IS NULL OR expiry_date >= CURDATE())',
+    'SELECT * FROM coupons WHERE code = ? AND is_active = 1 AND (expiry_date IS NULL OR expiry_date >= CURRENT_DATE)',
     [String(code).trim().toUpperCase()]
   );
   if (coupons.length === 0) {
@@ -3409,7 +3416,7 @@ async function activatePlan(conn, userId, planId, period, { autoRenew = null, rz
   const [[cur]] = await conn.query(
     `SELECT us.plan_id, us.status, us.ends_at, us.auto_renew, us.rzp_subscription_id, us.is_trial, sp.key_name
        FROM user_subscriptions us LEFT JOIN subscription_plans sp ON sp.id = us.plan_id
-      WHERE us.user_id = ? FOR UPDATE`,
+      WHERE us.user_id = ? FOR UPDATE OF us`,
     [userId]
   );
   const running = cur && cur.plan_id === planId && cur.status === 'active'
@@ -3428,7 +3435,7 @@ async function activatePlan(conn, userId, planId, period, { autoRenew = null, rz
   if (running) {
     await conn.query(
       `UPDATE user_subscriptions
-          SET ends_at = DATE_ADD(ends_at, INTERVAL ? MONTH), billing_period = ?, is_trial = 0,
+          SET ends_at = (ends_at + ?::int * INTERVAL '1 month'), billing_period = ?, is_trial = 0,
               auto_renew = ?, rzp_subscription_id = ?, reminder_sent_for = NULL
         WHERE user_id = ?`,
       [months, normPeriod(period), renew, keepRzp || null, userId]
@@ -3436,16 +3443,16 @@ async function activatePlan(conn, userId, planId, period, { autoRenew = null, rz
   } else {
     await conn.query(
       `INSERT INTO user_subscriptions (user_id, plan_id, status, billing_period, is_trial, auto_renew, rzp_subscription_id, starts_at, ends_at)
-       VALUES (?, ?, 'active', ?, 0, ?, ?, CURRENT_TIMESTAMP, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ? MONTH))
-       ON DUPLICATE KEY UPDATE plan_id = VALUES(plan_id), status = 'active', billing_period = VALUES(billing_period),
-         is_trial = 0, auto_renew = VALUES(auto_renew), rzp_subscription_id = VALUES(rzp_subscription_id),
-         starts_at = CURRENT_TIMESTAMP, ends_at = VALUES(ends_at), reminder_sent_for = NULL, expired_notice_for = NULL`,
+       VALUES (?, ?, 'active', ?, 0, ?, ?, CURRENT_TIMESTAMP, (CURRENT_TIMESTAMP + ?::int * INTERVAL '1 month'))
+       ON CONFLICT (user_id) DO UPDATE SET plan_id = EXCLUDED.plan_id, status = 'active', billing_period = EXCLUDED.billing_period,
+         is_trial = 0, auto_renew = EXCLUDED.auto_renew, rzp_subscription_id = EXCLUDED.rzp_subscription_id,
+         starts_at = CURRENT_TIMESTAMP, ends_at = EXCLUDED.ends_at, reminder_sent_for = NULL, expired_notice_for = NULL`,
       [userId, planId, normPeriod(period), renew, keepRzp || null, months]
     );
   }
   const [[after]] = await conn.query(
-    `SELECT DATE_FORMAT(ends_at, '%Y-%m-%d') AS end_day,
-            DATE_FORMAT(DATE_SUB(ends_at, INTERVAL ? MONTH), '%Y-%m-%d') AS start_day
+    `SELECT TO_CHAR(ends_at, 'YYYY-MM-DD') AS end_day,
+            TO_CHAR((ends_at - ?::int * INTERVAL '1 month'), 'YYYY-MM-DD') AS start_day
        FROM user_subscriptions WHERE user_id = ?`,
     [months, userId]
   );
@@ -3508,7 +3515,8 @@ async function createSubscriptionInvoice(conn, { userId, paymentRowId, transacti
 
   const issued = issuedAt ? new Date(issuedAt) : new Date();
   const { fy, short } = financialYear(issued);
-  const [[{ next }]] = await conn.query('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM subscription_invoices WHERE fy = ? FOR UPDATE', [fy]);
+  await conn.query('SELECT pg_advisory_xact_lock(2, hashtext(?))', [fy]); // invoice numbers are issued one at a time
+  const [[{ next }]] = await conn.query('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM subscription_invoices WHERE fy = ?', [fy]);
   const prefix = String(st.billing_invoice_prefix || 'IX').replace(/[^A-Za-z0-9]/g, '').slice(0, 4) || 'IX';
   const number = `${prefix}/${short}/${String(next).padStart(5, '0')}`; // GST rule: at most 16 characters
 
@@ -3624,7 +3632,7 @@ async function fulfillOrder(orderId, paymentId) {
     return { order, alreadyProcessed: false };
   } catch (err) {
     await conn.rollback();
-    if (err.code === 'ER_DUP_ENTRY') throw { status: 409, message: 'This payment has already been used.' };
+    if (isDuplicateKey(err)) throw { status: 409, message: 'This payment has already been used.' };
     throw err;
   } finally {
     conn.release();
@@ -3674,7 +3682,7 @@ async function chargeSubscription(subId, paymentId, amountPaise) {
     return { alreadyProcessed: false, sub };
   } catch (err) {
     await conn.rollback();
-    if (err.code === 'ER_DUP_ENTRY') return { alreadyProcessed: true };
+    if (isDuplicateKey(err)) return { alreadyProcessed: true };
     throw err;
   } finally {
     conn.release();
@@ -3739,7 +3747,7 @@ async function sendPlanReminders() {
        JOIN subscription_plans sp ON sp.id = us.plan_id
        JOIN users u ON u.id = us.user_id
       WHERE sp.key_name <> 'free' AND us.status = 'active' AND u.status = 'active'
-        AND us.ends_at > NOW() AND us.ends_at <= DATE_ADD(NOW(), INTERVAL 3 DAY)
+        AND us.ends_at > NOW() AND us.ends_at <= (NOW() + INTERVAL '3 day')
         AND (us.reminder_sent_for IS NULL OR us.reminder_sent_for <> us.ends_at)`
   );
   for (const s of rows) {
@@ -3784,7 +3792,7 @@ async function expireDuePlans() {
     `SELECT us.user_id, us.ends_at, us.is_trial, us.auto_renew, us.rzp_subscription_id, sp.id, sp.name
        FROM user_subscriptions us JOIN subscription_plans sp ON sp.id = us.plan_id
       WHERE sp.key_name <> 'free' AND us.ends_at IS NOT NULL
-        AND us.ends_at < IF(us.auto_renew = 1, DATE_SUB(NOW(), INTERVAL 2 DAY), NOW())`
+        AND us.ends_at < CASE WHEN us.auto_renew = 1 THEN NOW() - INTERVAL '2 day' ELSE NOW() END`
   );
   for (const s of rows) await expireSubscription(s.user_id, s, freePlan);
   return rows.length;
@@ -4140,9 +4148,9 @@ app.post('/api/subscriptions/start-trial', authenticateToken, requireVerifiedEma
     }
     await conn.query(
       `INSERT INTO user_subscriptions (user_id, plan_id, status, billing_period, is_trial, auto_renew, rzp_subscription_id, starts_at, ends_at)
-       VALUES (?, ?, 'active', 'trial', 1, 0, NULL, CURRENT_TIMESTAMP, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ? DAY))
-       ON DUPLICATE KEY UPDATE plan_id = VALUES(plan_id), status = 'active', billing_period = 'trial', is_trial = 1,
-         auto_renew = 0, rzp_subscription_id = NULL, starts_at = CURRENT_TIMESTAMP, ends_at = VALUES(ends_at),
+       VALUES (?, ?, 'active', 'trial', 1, 0, NULL, CURRENT_TIMESTAMP, (CURRENT_TIMESTAMP + ?::int * INTERVAL '1 day'))
+       ON CONFLICT (user_id) DO UPDATE SET plan_id = EXCLUDED.plan_id, status = 'active', billing_period = 'trial', is_trial = 1,
+         auto_renew = 0, rzp_subscription_id = NULL, starts_at = CURRENT_TIMESTAMP, ends_at = EXCLUDED.ends_at,
          reminder_sent_for = NULL, expired_notice_for = NULL`,
       [req.user.id, pro.id, days]
     );
@@ -4359,7 +4367,7 @@ app.get('/api/admin/users', authenticateAdmin, async (req, res) => {
               sp.name as plan_name, sp.key_name as plan_key,
               us.ends_at as plan_ends_at, sp.download_limit,
               (SELECT COUNT(*) FROM download_logs dl
-                 WHERE dl.user_id = u.id AND dl.downloaded_at > DATE_SUB(NOW(), INTERVAL 30 DAY)) as downloads_30d
+                 WHERE dl.user_id = u.id AND dl.downloaded_at > (NOW() - INTERVAL '30 day')) as downloads_30d
        FROM users u
        LEFT JOIN user_subscriptions us ON u.id = us.user_id
        LEFT JOIN subscription_plans sp ON us.plan_id = sp.id
@@ -4404,7 +4412,7 @@ app.post('/api/admin/users', authenticateAdmin, async (req, res) => {
     );
 
     // Link user to Free Plan
-    const [freePlans] = await pool.query('SELECT id FROM subscription_plans WHERE key_name = "free"');
+    const [freePlans] = await pool.query("SELECT id FROM subscription_plans WHERE key_name = 'free'");
     if (freePlans.length > 0) {
       await pool.query(
         'INSERT INTO user_subscriptions (user_id, plan_id, status) VALUES (?, ?, ?)',
@@ -4425,6 +4433,9 @@ app.post('/api/admin/users', authenticateAdmin, async (req, res) => {
 app.put('/api/admin/users/:id', authenticateAdmin, async (req, res) => {
   const { id } = req.params;
   const { name, email, role, status, planKey } = req.body;
+  if (!String(name || '').trim() || !EMAIL_RE.test(String(email || '').trim()) || !role || !status) {
+    return res.status(400).json({ error: 'Name, a valid email, role and status are required.' });
+  }
 
   const pool = getPool();
   try {
@@ -4443,9 +4454,10 @@ app.put('/api/admin/users/:id', authenticateAdmin, async (req, res) => {
         await pool.query(
           `INSERT INTO user_subscriptions (user_id, plan_id, status)
            VALUES (?, ?, 'active')
-           ON DUPLICATE KEY UPDATE plan_id = VALUES(plan_id), status = 'active',
-             is_trial = IF(?, 0, is_trial), auto_renew = IF(?, 0, auto_renew),
-             rzp_subscription_id = IF(?, NULL, rzp_subscription_id)`,
+           ON CONFLICT (user_id) DO UPDATE SET plan_id = EXCLUDED.plan_id, status = 'active',
+             is_trial = CASE WHEN ? = 1 THEN 0 ELSE user_subscriptions.is_trial END,
+             auto_renew = CASE WHEN ? = 1 THEN 0 ELSE user_subscriptions.auto_renew END,
+             rzp_subscription_id = CASE WHEN ? = 1 THEN NULL ELSE user_subscriptions.rzp_subscription_id END`,
           [id, plans[0].id, changing, changing, changing]
         );
         if (changing) await logSubEvent(pool, Number(id), plans[0].id, 'admin_change');
@@ -4458,6 +4470,7 @@ app.put('/api/admin/users/:id', authenticateAdmin, async (req, res) => {
 
     res.json({ success: true, message: 'User updated successfully.' });
   } catch (err) {
+    if (isDuplicateKey(err)) return res.status(409).json({ error: 'Another account already uses this email.' });
     console.error('Admin edit user error:', err);
     res.status(500).json({ error: 'Internal server error updating user.' });
   }
@@ -4490,7 +4503,7 @@ app.post('/api/admin/users/:id/reset-2fa', authenticateAdmin, async (req, res) =
     if (!u.totp_enabled) return res.status(400).json({ error: 'Two-factor login is not on for this user.' });
     await getPool().query(
       `UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_pending = NULL, totp_backup_codes = NULL,
-              totp_last_step = NULL, sessions_revoked_at = NOW(3) WHERE id = ?`, [u.id]
+              totp_last_step = NULL, sessions_revoked_at = NOW() WHERE id = ?`, [u.id]
     );
     await logAudit(req.user.id, 'ADMIN_RESET_2FA', `Turned off two-factor login for user ${u.id} (${u.email})`);
     securityAlert(u, 'Two-factor login was turned off by support', 'Two-factor login was turned off',
@@ -4545,7 +4558,7 @@ app.get('/api/admin/users/:id/business-report', authenticateAdmin, async (req, r
 
     // Monthly invoicing metrics
     const [monthlyRevenue] = await pool.query(
-      `SELECT DATE_FORMAT(date, "%Y-%m") as month, SUM(amount) as revenue, COUNT(*) as count
+      `SELECT TO_CHAR(date, 'YYYY-MM') as month, SUM(amount) as revenue, COUNT(*) as count
        FROM documents
        WHERE user_id = ? AND type = 'invoice'
        GROUP BY month
@@ -4608,9 +4621,9 @@ app.put('/api/admin/plans/:id', authenticateAdmin, async (req, res) => {
     await pool.query(
       `UPDATE subscription_plans 
        SET -- a new price needs new Razorpay plans for auto-renewal (existing auto-renewals keep their price).
-           -- These come first: MySQL applies SET left to right, so later ones would see the new price.
-           rzp_plan_monthly = IF(price = ? AND name <=> ?, rzp_plan_monthly, NULL),
-           rzp_plan_yearly = IF(price = ? AND yearly_price <=> ? AND name <=> ?, rzp_plan_yearly, NULL),
+           -- Every expression here sees the row as it was before this update.
+           rzp_plan_monthly = CASE WHEN price = ? AND name IS NOT DISTINCT FROM ? THEN rzp_plan_monthly END,
+           rzp_plan_yearly = CASE WHEN price = ? AND yearly_price IS NOT DISTINCT FROM ?::numeric AND name IS NOT DISTINCT FROM ? THEN rzp_plan_yearly END,
            name = ?, price = ?, yearly_price = ?, storage_limit_mb = ?, download_limit = ?, tier = ?, premium_templates = ?
        WHERE id = ?`,
       [price, name, price, yearly, name, name, price, yearly, storage_limit_mb, download_limit, tierNum, tierNum >= 2 ? 1 : 0, id]
@@ -4886,7 +4899,7 @@ async function saveCoupon(req, res, id) {
   } catch (err) {
     await conn.rollback().catch(() => {});
     if (err && err.status) return res.status(err.status).json({ error: err.message });
-    if (err && err.code === 'ER_DUP_ENTRY') return res.status(400).json({ error: 'A coupon with this code already exists.' });
+    if (isDuplicateKey(err)) return res.status(400).json({ error: 'A coupon with this code already exists.' });
     console.error('Admin save coupon error:', err);
     res.status(500).json({ error: 'Internal server error.' });
   } finally {
@@ -5165,7 +5178,7 @@ app.put('/api/admin/settings', authenticateAdmin, async (req, res) => {
       await pool.query(
         `INSERT INTO system_settings (settings_key, settings_value)
          VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE settings_value = VALUES(settings_value)`,
+         ON CONFLICT (settings_key) DO UPDATE SET settings_value = EXCLUDED.settings_value`,
         [key, String(settings[key])]
       );
     }
@@ -5226,9 +5239,9 @@ app.get('/api/admin/analytics', authenticateAdmin, async (req, res) => {
   try {
     // 1. Core KPIs
     const [usersCount] = await pool.query('SELECT COUNT(*) as count FROM users');
-    const [activeUsers] = await pool.query('SELECT COUNT(DISTINCT user_id) as count FROM login_history WHERE logged_in_at > DATE_SUB(NOW(), INTERVAL 30 DAY)');
-    const [activeSubCount] = await pool.query('SELECT COUNT(*) as count FROM user_subscriptions us JOIN subscription_plans sp ON us.plan_id = sp.id WHERE us.status = "active" AND sp.key_name != "free"');
-    const [totalRevenue] = await pool.query('SELECT SUM(amount) as total FROM payments WHERE status = "successful"');
+    const [activeUsers] = await pool.query(`SELECT COUNT(DISTINCT user_id) as count FROM login_history WHERE logged_in_at > (NOW() - INTERVAL '30 day')`);
+    const [activeSubCount] = await pool.query("SELECT COUNT(*) as count FROM user_subscriptions us JOIN subscription_plans sp ON us.plan_id = sp.id WHERE us.status = 'active' AND sp.key_name != 'free'");
+    const [totalRevenue] = await pool.query("SELECT SUM(amount) as total FROM payments WHERE status = 'successful'");
     const [totalDocs] = await pool.query('SELECT COUNT(*) as count FROM documents');
     const [totalDownloads] = await pool.query('SELECT COUNT(*) as count FROM download_logs');
 
@@ -5243,18 +5256,18 @@ app.get('/api/admin/analytics', authenticateAdmin, async (req, res) => {
 
     // 3. User growth metrics by day (last 30 days)
     const [growth] = await pool.query(
-      `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') as date, COUNT(*) as count
+      `SELECT TO_CHAR(created_at, 'YYYY-MM-DD') as date, COUNT(*) as count
        FROM users
-       WHERE created_at > DATE_SUB(CURDATE(), INTERVAL 30 DAY)
+       WHERE created_at > (CURRENT_DATE - INTERVAL '30 day')
        GROUP BY date
        ORDER BY date ASC`
     );
 
     // 4. Monthly/Daily revenue metrics (last 12 months)
     const [revTrend] = await pool.query(
-      `SELECT DATE_FORMAT(created_at, "%Y-%m") as period, SUM(amount) as revenue
+      `SELECT TO_CHAR(created_at, 'YYYY-MM') as period, SUM(amount) as revenue
        FROM payments
-       WHERE status = 'successful' AND created_at >= DATE_SUB(DATE_FORMAT(CURDATE(), '%Y-%m-01'), INTERVAL 11 MONTH)
+       WHERE status = 'successful' AND created_at >= (DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '11 month')
        GROUP BY period
        ORDER BY period ASC`
     );
@@ -5337,11 +5350,11 @@ app.get('/api/admin/business-metrics', authenticateAdmin, async (req, res) => {
 
     const first = `${months[0]}-01`;
     const [revRows] = await pool.query(
-      `SELECT DATE_FORMAT(created_at, '%Y-%m') AS m, status, COUNT(*) AS n, SUM(amount) AS total
+      `SELECT TO_CHAR(created_at, 'YYYY-MM') AS m, status, COUNT(*) AS n, SUM(amount) AS total
          FROM payments WHERE created_at >= ? GROUP BY m, status`, [first]
     );
     const [evRows] = await pool.query(
-      `SELECT DATE_FORMAT(created_at, '%Y-%m') AS m, event, COUNT(*) AS n
+      `SELECT TO_CHAR(created_at, 'YYYY-MM') AS m, event, COUNT(*) AS n
          FROM subscription_events WHERE created_at >= ? GROUP BY m, event`, [first]
     );
     const ev = (m, e) => Number(evRows.find(r => r.m === m && r.event === e)?.n || 0);
@@ -5379,15 +5392,16 @@ app.get('/api/admin/business-metrics', authenticateAdmin, async (req, res) => {
 
     // Last 30 days and all-time trial conversion
     const [[d30]] = await pool.query(
-      `SELECT SUM(event = 'renewal') AS renewals, SUM(event = 'ended') AS ended, SUM(event = 'refunded') AS refunds,
-              SUM(event IN ('new', 'trial_converted')) AS gained, SUM(event = 'auto_renew_off') AS auto_off
-         FROM subscription_events WHERE created_at > DATE_SUB(NOW(), INTERVAL 30 DAY)`
+      `SELECT COUNT(*) FILTER (WHERE event = 'renewal') AS renewals, COUNT(*) FILTER (WHERE event = 'ended') AS ended,
+              COUNT(*) FILTER (WHERE event = 'refunded') AS refunds, COUNT(*) FILTER (WHERE event IN ('new', 'trial_converted')) AS gained,
+              COUNT(*) FILTER (WHERE event = 'auto_renew_off') AS auto_off
+         FROM subscription_events WHERE created_at > (NOW() - INTERVAL '30 day')`
     );
     const [[rev30]] = await pool.query(
-      "SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE status = 'successful' AND created_at > DATE_SUB(NOW(), INTERVAL 30 DAY)"
+      "SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE status = 'successful' AND created_at > (NOW() - INTERVAL '30 day')"
     );
     const [[trialAll]] = await pool.query(
-      "SELECT SUM(event = 'trial_converted') AS converted, SUM(event = 'trial_ended') AS ended FROM subscription_events"
+      "SELECT COUNT(*) FILTER (WHERE event = 'trial_converted') AS converted, COUNT(*) FILTER (WHERE event = 'trial_ended') AS ended FROM subscription_events"
     );
     const n = (v) => Number(v || 0);
     const lost30 = n(d30.ended) + n(d30.refunds);
@@ -5688,33 +5702,33 @@ app.post('/api/admin/templates/upload', authenticateAdmin, async (req, res) => {
     await pool.query(`
       INSERT INTO templates (id, name, type, tag, description, is_premium, min_plan_tier, layout_type, preview_image)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE
-        name = VALUES(name),
-        type = VALUES(type),
-        tag = VALUES(tag),
-        description = VALUES(description),
-        is_premium = VALUES(is_premium),
-        min_plan_tier = VALUES(min_plan_tier),
-        layout_type = VALUES(layout_type),
-        preview_image = COALESCE(VALUES(preview_image), preview_image)
+      ON CONFLICT (id) DO UPDATE SET
+        name = EXCLUDED.name,
+        type = EXCLUDED.type,
+        tag = EXCLUDED.tag,
+        description = EXCLUDED.description,
+        is_premium = EXCLUDED.is_premium,
+        min_plan_tier = EXCLUDED.min_plan_tier,
+        layout_type = EXCLUDED.layout_type,
+        preview_image = COALESCE(EXCLUDED.preview_image, templates.preview_image)
     `, [id, name, type, tag || null, description || null, minTier > 0 ? 1 : 0, minTier, id, req.body.preview_image || null]);
 
-    // 3. Save template version record (unique per template+version; LAST_INSERT_ID returns the existing row on update)
+    // 3. Save template version record (unique per template+version; RETURNING gives the row's id either way)
     const placeholders = extractPlaceholders(html);
     const manifestJson = JSON.stringify({ ...(metadata || {}), placeholders });
-    const [versionResult] = await pool.query(`
+    const [[versionRow]] = await pool.query(`
       INSERT INTO template_versions (template_id, version, html_path, css_path, manifest_json, changelog)
       VALUES (?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE
-        id = LAST_INSERT_ID(id),
-        html_path = VALUES(html_path),
-        css_path = VALUES(css_path),
-        manifest_json = VALUES(manifest_json),
-        changelog = VALUES(changelog)
+      ON CONFLICT (template_id, version) DO UPDATE SET
+        html_path = EXCLUDED.html_path,
+        css_path = EXCLUDED.css_path,
+        manifest_json = EXCLUDED.manifest_json,
+        changelog = EXCLUDED.changelog
+      RETURNING id
     `, [id, version, `public/templates/${id}/${version}/template.html`, `public/templates/${id}/${version}/styles.css`,
         manifestJson, req.body.changelog || `Version ${version}`]);
 
-    const versionId = versionResult.insertId;
+    const versionId = versionRow.id;
 
     // 4. Make it the current version and refresh its placeholder list
     await pool.query('UPDATE templates SET current_version_id = ? WHERE id = ?', [versionId, id]);

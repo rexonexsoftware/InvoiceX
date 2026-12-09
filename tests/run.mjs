@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import mysql from 'mysql2/promise';
+import pg from 'pg';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 dotenv.config({ path: path.join(ROOT, '.env') });
@@ -22,9 +22,10 @@ const files = fs.readdirSync(path.join(ROOT, 'tests')).filter(f => f.endsWith('.
   .filter(f => !only.length || only.some(o => f.includes(o)));
 
 // Fresh database each run; server.js creates the tables and the default data on start
-const conn = await mysql.createConnection({ host: process.env.DB_HOST, user: process.env.DB_USER, password: process.env.DB_PASSWORD, port: Number(process.env.DB_PORT) || 3306 });
-await conn.query(`DROP DATABASE IF EXISTS \`${testDb}\``);
-await conn.query(`CREATE DATABASE \`${testDb}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+const conn = new pg.Client({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT) || 5432, user: process.env.DB_USER, password: process.env.DB_PASSWORD, database: 'postgres' });
+await conn.connect();
+await conn.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+await conn.query(`CREATE DATABASE "${testDb}" ENCODING 'UTF8'`);
 await conn.end();
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'invoicex-tests-'));

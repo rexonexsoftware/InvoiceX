@@ -214,7 +214,7 @@ export function DocumentProvider({ children }) {
     });
   }, [templateId, templates]);
 
-  // Fetch user data from backend MySQL database
+  // Fetch user data from the backend
   const fetchUserData = useCallback(async (token) => {
     if (!token) return;
     try {

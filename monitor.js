@@ -60,24 +60,25 @@ export async function recordError({ source = 'server', message, stack = null, co
     const msg = String(message || 'Unknown error').slice(0, 500);
     const fp = fingerprint(source, msg, stack);
     const pool = getPool();
-    const [r] = await pool.query(
+    const [[r]] = await pool.query(
       `INSERT INTO error_logs (fingerprint, source, message, stack, context, user_id, user_agent)
        VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE count = count + 1, last_seen = NOW(), message = VALUES(message), stack = VALUES(stack),
-         context = VALUES(context), user_id = VALUES(user_id), user_agent = VALUES(user_agent),
-         resolved_at = NULL`,
+       ON CONFLICT (fingerprint) DO UPDATE SET count = error_logs.count + 1, last_seen = NOW(), message = EXCLUDED.message,
+         stack = EXCLUDED.stack, context = EXCLUDED.context, user_id = EXCLUDED.user_id, user_agent = EXCLUDED.user_agent,
+         resolved_at = NULL
+       RETURNING (xmax = 0) AS inserted`,
       [fp, source, msg, stack ? String(stack).slice(0, 8000) : null, context, userId, userAgent]
     );
-    // affectedRows: 1 = new row, 2 = updated. Alert on new errors and on ones not alerted in the last hour.
+    // inserted: a new error (not one seen before). Alert on new errors and on ones not alerted in the last hour.
     const [[row]] = await pool.query(
-      'SELECT id, count, alerted_at, (alerted_at IS NULL OR alerted_at < DATE_SUB(NOW(), INTERVAL 1 HOUR)) AS due FROM error_logs WHERE fingerprint = ?', [fp]
+      `SELECT id, count, alerted_at, (alerted_at IS NULL OR alerted_at < (NOW() - INTERVAL '1 hour')) AS due FROM error_logs WHERE fingerprint = ?`, [fp]
     );
     const day = new Date().toISOString().slice(0, 10);
     if (alertsToday.day !== day) alertsToday = { day, n: 0 };
     if (sendAlert && row?.due && alertsToday.n < MAX_ALERTS_PER_DAY) {
       alertsToday.n++;
       await pool.query('UPDATE error_logs SET alerted_at = NOW() WHERE id = ?', [row.id]);
-      Promise.resolve(sendAlert({ id: row.id, source, message: msg, stack, context, count: row.count, isNew: r.affectedRows === 1 })).catch(() => {});
+      Promise.resolve(sendAlert({ id: row.id, source, message: msg, stack, context, count: row.count, isNew: !!r?.inserted })).catch(() => {});
     }
   } catch (err) {
     originalConsoleError('[monitor] could not store an error:', err.message);

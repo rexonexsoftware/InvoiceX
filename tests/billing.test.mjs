@@ -116,7 +116,7 @@ check('halted by Razorpay -> auto-renew off', a.plan.auto_renew === false && a.p
 
 // --- reminders and expiry (run by the background job) ---
 await stopServer();
-await db.query('UPDATE user_subscriptions SET ends_at = DATE_ADD(NOW(), INTERVAL 2 DAY), reminder_sent_for = NULL WHERE user_id = ?', [u.id]);
+await db.query(`UPDATE user_subscriptions SET ends_at = (NOW() + INTERVAL '2 day'), reminder_sent_for = NULL WHERE user_id = ?`, [u.id]);
 const before = mailsFor(EM).length;
 await startServer({ DISABLE_JOBS: '0', JOBS_START_DELAY_MS: '500' });
 await sleep(2500);
@@ -127,7 +127,7 @@ await startServer({ DISABLE_JOBS: '0', JOBS_START_DELAY_MS: '500' });
 await sleep(2500);
 check('reminder not sent twice', mailsFor(EM).slice(before).filter(m => /ends on/.test(m)).length === 1);
 await stopServer();
-await db.query('UPDATE user_subscriptions SET ends_at = DATE_SUB(NOW(), INTERVAL 1 HOUR) WHERE user_id = ?', [u.id]);
+await db.query(`UPDATE user_subscriptions SET ends_at = (NOW() - INTERVAL '1 hour') WHERE user_id = ?`, [u.id]);
 await startServer({ DISABLE_JOBS: '0', JOBS_START_DELAY_MS: '500' });
 await sleep(2500);
 const [[after]] = await db.query('SELECT sp.key_name FROM user_subscriptions us JOIN subscription_plans sp ON sp.id = us.plan_id WHERE us.user_id = ?', [u.id]);
@@ -138,7 +138,7 @@ a = await api('GET', '/subscriptions/active', T);
 check('trial not offered again after use', a.trial.available === false && a.trial.used === true);
 
 // auto-renew grace: an auto-renewing plan 1 hour past its end is NOT expired yet
-await db.query('UPDATE user_subscriptions SET plan_id = ?, ends_at = DATE_SUB(NOW(), INTERVAL 1 HOUR), auto_renew = 1 WHERE user_id = ?', [pro.id, u.id]);
+await db.query(`UPDATE user_subscriptions SET plan_id = ?, ends_at = (NOW() - INTERVAL '1 hour'), auto_renew = 1 WHERE user_id = ?`, [pro.id, u.id]);
 a = await api('GET', '/subscriptions/active', T);
 check('auto-renewing plan kept during the 2-day grace', a.plan.key_name === 'pro');
 await stopServer();

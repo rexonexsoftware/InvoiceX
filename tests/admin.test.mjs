@@ -52,7 +52,7 @@ check('this month: +2 new, +1 renewal, +1 auto-renew off, +1 trial', c1.newCusto
 check('paying at end of month = paying now', c1.payingAtEnd === m1.now.payingCustomers);
 
 // A's plan runs out -> background job ends it
-await db.query('UPDATE user_subscriptions SET ends_at = DATE_SUB(NOW(), INTERVAL 1 HOUR) WHERE user_id = ?', [A.id]);
+await db.query(`UPDATE user_subscriptions SET ends_at = (NOW() - INTERVAL '1 hour') WHERE user_id = ?`, [A.id]);
 await startServer({ DISABLE_JOBS: '0', JOBS_START_DELAY_MS: '300' });
 await sleep(2500);
 const m2 = await api('GET', '/admin/business-metrics', S);

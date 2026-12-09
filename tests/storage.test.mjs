@@ -47,7 +47,7 @@ a = await api('GET', '/account', T);
 check('bigger logo refused when it would go over', r.status === 413 || a.usage.storage_used <= 10 * 1024 * 1024, `${r.status} used ${Math.round(a.usage.storage_used / 1024)} KB`);
 // a paid plan has more room
 const [[pro]] = await db.query("SELECT id FROM subscription_plans WHERE key_name='pro'");
-await db.query("UPDATE user_subscriptions SET plan_id=?, ends_at=DATE_ADD(NOW(), INTERVAL 5 DAY) WHERE user_id=?", [pro.id, u.id]);
+await db.query("UPDATE user_subscriptions SET plan_id=?, ends_at=(NOW() + INTERVAL '5 day') WHERE user_id=?", [pro.id, u.id]);
 r = await api('POST', '/drafts', T, { id: 'draft-big4', title: 'Big4', type: 'invoice', date: '2026-12-01', templateId: 'modern-blue', data: { notes: big } });
 check('Pro plan (1 GB) accepts it', r.status === 200, r.error || '');
 // superadmin has no limit

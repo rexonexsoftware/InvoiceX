@@ -6,7 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import mysql from 'mysql2/promise';
+import { createPool, dbConfig } from '../db.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 dotenv.config({ path: path.join(ROOT, '.env') });
@@ -20,10 +20,7 @@ export const MAILBOX = process.env.DEV_MAILBOX_DIR;
 export const LOG = process.env.TEST_SERVER_LOG;
 export const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-export const db = await mysql.createConnection({
-  host: process.env.DB_HOST, user: process.env.DB_USER, password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME, port: Number(process.env.DB_PORT) || 3306,
-});
+export const db = createPool(dbConfig());
 
 let ok = 0, bad = 0;
 export function check(label, cond, extra = '') {
