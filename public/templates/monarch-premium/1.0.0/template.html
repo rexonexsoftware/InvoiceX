@@ -63,7 +63,7 @@
       <p class="ixm-label">Amount in words</p>
       <p class="ixm-words">{{ amount_in_words }}</p>
       <p class="ixm-label ixm-mt">Remit payment to</p>
-      <p class="ixm-pre ixm-muted">{{ company.bankDetails }}</p>
+      <p class="ixm-pre ixm-muted">{{ company.bankDetails }}</p>{% if has_upi_qr %}<div style="display:flex;align-items:center;gap:10px;margin-top:8px"><img src="{{ upi_qr }}" alt="UPI QR code" style="width:96px;height:96px;flex:none"><div style="font-size:10px;line-height:1.45"><strong>Scan to pay {{ upi_amount }}</strong><br>with any UPI app<br>UPI ID: {{ upi_id }}</div></div>{% endif %}
     </div>
     <div class="ixm-totals">
       <div class="ixm-row"><span>Subtotal</span><span>{{ subtotal }}</span></div>

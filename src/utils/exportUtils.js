@@ -155,8 +155,23 @@ function cleanStyleSheets() {
   };
 }
 
+// Snapshot of the document at its real A4 layout size, whatever the zoom on screen
+async function captureElement(element) {
+  return html2canvasFn(element, {
+    scale: 2, // print-quality text
+    useCORS: true,
+    logging: false,
+    backgroundColor: '#ffffff',
+    windowWidth: Math.max(1280, element.scrollWidth),
+    onclone: (doc) => {
+      const scaler = doc.getElementById(element.id)?.closest('[data-a4-scaler]');
+      if (scaler) { scaler.style.transform = 'none'; scaler.style.marginLeft = '0'; }
+    },
+  });
+}
+
 /**
- * Renders a DOM element to a one-page A4 (or letter) PDF and returns the jsPDF document.
+ * Renders a DOM element to an A4 (or letter) PDF, keeping its proportions, and returns the jsPDF document.
  */
 async function renderPdf(element, pageSize = 'a4', orientation = 'portrait') {
   if (!element) throw new Error('Nothing to export.');
@@ -166,15 +181,7 @@ async function renderPdf(element, pageSize = 'a4', orientation = 'portrait') {
   const restoreStyles = cleanStyleSheets();
 
   try {
-    // High scale for print-quality text rendering
-    const canvas = await html2canvasFn(element, {
-      scale: 2,
-      useCORS: true,
-      logging: false,
-      backgroundColor: '#ffffff'
-    });
-
-    const imgData = canvas.toDataURL('image/jpeg', 0.95);
+    const canvas = await captureElement(element);
 
     const format = pageSize.toLowerCase() === 'letter' ? 'letter' : 'a4';
     const PDFConstructor = getJsPDFConstructor();
@@ -187,7 +194,27 @@ async function renderPdf(element, pageSize = 'a4', orientation = 'portrait') {
     const pdfWidth = pdf.internal.pageSize.getWidth();
     const pdfHeight = pdf.internal.pageSize.getHeight();
 
-    pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, pdfHeight);
+    // Keep the real proportions: full page width, and as many pages as the document needs.
+    // (Stretching the picture to fill one page distorted all the text.)
+    const pagePx = Math.floor(canvas.width * (pdfHeight / pdfWidth));
+    const tolerance = Math.round(pagePx * 0.02); // a few pixels over one page: keep it on one page
+    if (canvas.height <= pagePx + tolerance) {
+      const h = Math.min(pdfHeight, (canvas.height / canvas.width) * pdfWidth);
+      pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, pdfWidth, h);
+      return pdf;
+    }
+    for (let y = 0, page = 0; y < canvas.height; y += pagePx, page++) {
+      const sliceH = Math.min(pagePx, canvas.height - y);
+      const slice = document.createElement('canvas');
+      slice.width = canvas.width;
+      slice.height = sliceH;
+      const ctx = slice.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, slice.width, slice.height);
+      ctx.drawImage(canvas, 0, y, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+      if (page > 0) pdf.addPage();
+      pdf.addImage(slice.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, pdfWidth, (sliceH / canvas.width) * pdfWidth);
+    }
     return pdf;
   } finally {
     restoreStyles();
@@ -242,13 +269,8 @@ export async function downloadAsImage(element, filename = 'document', format = '
   const restoreStyles = cleanStyleSheets();
   
   try {
-    const canvas = await html2canvasFn(element, {
-      scale: 2,
-      useCORS: true,
-      logging: false,
-      backgroundColor: '#ffffff'
-    });
-    
+    const canvas = await captureElement(element);
+
     const mimeType = format === 'png' ? 'image/png' : 'image/jpeg';
     const extension = format === 'png' ? 'png' : 'jpg';
     

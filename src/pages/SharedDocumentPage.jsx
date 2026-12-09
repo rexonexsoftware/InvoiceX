@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
-import { Download, Printer, FileWarning, Loader2 } from 'lucide-react';
+import { Download, Printer, FileWarning, Loader2, Smartphone } from 'lucide-react';
 import { DocumentContext, useDocument } from '../context/DocumentContext';
 import InvoiceMockup from '../components/InvoiceMockup';
+import A4Page from '../components/A4Page';
 import { downloadAsPDF } from '../utils/exportUtils';
+import { upiQrForDocument } from '../utils/upi';
 
 // What a client sees when they open a shared link: no login needed
 export default function SharedDocumentPage() {
@@ -50,6 +52,7 @@ export default function SharedDocumentPage() {
   const label = state.data ? `${state.data.type === 'quotation' ? 'Quotation' : 'Invoice'} ${state.data.number}` : '';
   const businessName = doc?.company?.name || '';
   const currency = doc?.details?.currency || '₹';
+  const upi = useMemo(() => (doc ? upiQrForDocument(doc) : null), [doc]);
 
   useEffect(() => {
     if (label) document.title = `${label}${businessName ? ` from ${businessName}` : ''}`;
@@ -108,7 +111,14 @@ export default function SharedDocumentPage() {
               {doc.details?.dueDate && state.data.type !== 'quotation' && <> · Due {doc.details.dueDate}</>}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {upi && (
+              // UPI apps open from this link on phones; on a computer the QR on the invoice is the way to pay.
+              <a href={upi.link}
+                className="sm:hidden inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl">
+                <Smartphone className="w-3.5 h-3.5" /> Pay {currency} {upi.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} with UPI
+              </a>
+            )}
             <button type="button" onClick={() => window.print()}
               className="inline-flex items-center gap-1.5 px-4 py-2 border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 rounded-xl cursor-pointer">
               <Printer className="w-3.5 h-3.5" /> Print
@@ -129,12 +139,12 @@ export default function SharedDocumentPage() {
         )}
       </header>
 
-      <main className="flex-1 w-full max-w-[850px] mx-auto p-4 sm:p-8 overflow-x-auto print:p-0 print:max-w-none">
-        <div className="min-w-[768px] md:min-w-0 md:w-full">
+      <main className="flex-1 w-full max-w-[1080px] mx-auto px-3 py-4 sm:p-8 print:p-0 print:max-w-none">
+        <A4Page>
           <DocumentContext.Provider value={value}>
             <InvoiceMockup />
           </DocumentContext.Provider>
-        </div>
+        </A4Page>
       </main>
 
       <footer className="py-6 text-center text-[11px] font-semibold text-slate-400 print:hidden">

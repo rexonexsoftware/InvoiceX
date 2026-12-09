@@ -1,3 +1,4 @@
+import { upiQrForDocument } from './upi';
 /**
  * Builds the data object that uploaded HTML templates are rendered with.
  *
@@ -116,6 +117,8 @@ export function buildTemplateData({ company = {}, client = {}, details = {}, ite
   const paid = num(totals.paidAmount);
   const balance = totals.balanceDue !== undefined ? num(totals.balanceDue) : grandTotal - paid;
 
+  const upi = upiQrForDocument({ company, details, totals });
+
   const docTitle = isQuotation ? 'Quotation' : (gstEnabled ? 'Tax Invoice' : 'Invoice');
   const dueLabel = isQuotation ? 'Valid Until' : 'Due Date';
   const dueValue = isQuotation ? (details.validityDate || '') : (details.dueDate || '');
@@ -169,6 +172,12 @@ export function buildTemplateData({ company = {}, client = {}, details = {}, ite
     has_other_charges: num(totals.otherCharge) > 0,
     has_round_off: Math.abs(num(totals.roundingAdjustment)) > 0.001,
     has_payment: paid > 0,
+
+    // UPI payment QR (only on unpaid rupee invoices with a UPI ID): <img src="{{ upi_qr }}">
+    has_upi_qr: !!upi,
+    upi_qr: upi ? upi.src : '',
+    upi_id: company.upiId || '',
+    upi_amount: upi ? money(upi.amount) : '',
 
     notes,
     terms,

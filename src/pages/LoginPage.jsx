@@ -8,7 +8,10 @@ import Footer from '../components/Footer';
 
 export default function LoginPage() {
   const navigate = useNavigate();
-  const { login, loginGoogle, user } = useDocument();
+  const { login, loginGoogle, loginSecondStep, user } = useDocument();
+  const [ticket, setTicket] = useState(null); // set when two-factor login asks for a code
+  const [code, setCode] = useState('');
+  const [checking, setChecking] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -30,7 +33,8 @@ export default function LoginPage() {
     window.handleGoogleLoginCallback = async (response) => {
       try {
         setError('');
-        await loginGoogle(response.credential);
+        const r = await loginGoogle(response.credential);
+        if (r?.twoFactorRequired) { setTicket(r.ticket); return; }
         navigate('/dashboard');
       } catch (err) {
         setError(err.message || 'Google Sign In failed.');
@@ -80,10 +84,27 @@ export default function LoginPage() {
     }
     try {
       setError('');
-      await login(email, password);
+      const r = await login(email, password);
+      if (r?.twoFactorRequired) { setTicket(r.ticket); setPassword(''); return; }
       navigate('/dashboard');
     } catch (err) {
       setError(err.message || 'Invalid email or password.');
+    }
+  };
+
+  const handleCode = async (e) => {
+    e.preventDefault();
+    if (!code.trim()) { setError('Enter the code from your authenticator app.'); return; }
+    setChecking(true);
+    try {
+      setError('');
+      await loginSecondStep(ticket, code);
+      navigate('/dashboard');
+    } catch (err) {
+      if (err.code === 'TICKET_EXPIRED') { setTicket(null); setCode(''); }
+      setError(err.message || 'That code is not right.');
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -161,6 +182,37 @@ export default function LoginPage() {
               </div>
             )}
 
+            {ticket ? (
+              <form onSubmit={handleCode} className="space-y-4">
+                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <ShieldCheck className="w-5 h-5 text-brand-blue shrink-0 mt-0.5" />
+                  <p className="text-[11px] font-semibold text-slate-600 leading-relaxed">
+                    Two-factor login is on. Open your authenticator app and enter the 6-digit code for InvoiceX. Lost your phone? Enter one of your backup codes instead.
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Code</label>
+                  <input
+                    autoFocus
+                    inputMode="text"
+                    autoComplete="one-time-code"
+                    value={code}
+                    maxLength={12}
+                    onChange={(e) => { setCode(e.target.value); setError(''); }}
+                    className="w-full text-center text-lg tracking-[0.4em] font-black px-4 py-3.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50 focus:bg-white"
+                    placeholder="123456"
+                  />
+                </div>
+                <button type="submit" disabled={checking}
+                  className="w-full flex items-center justify-center gap-1.5 py-3.5 rounded-xl text-xs font-bold text-white bg-slate-950 hover:bg-brand-blue disabled:opacity-60 cursor-pointer shadow-md transition-all">
+                  {checking ? 'Checking…' : 'Verify and sign in'} <ArrowRight className="w-4 h-4" />
+                </button>
+                <button type="button" onClick={() => { setTicket(null); setCode(''); setError(''); }}
+                  className="w-full text-[11px] font-bold text-slate-500 hover:text-slate-900 cursor-pointer">
+                  Back to sign in
+                </button>
+              </form>
+            ) : (<>
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Email Address</label>
@@ -217,7 +269,8 @@ export default function LoginPage() {
               <span className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-white px-3 text-[9px] font-bold text-slate-450 uppercase tracking-wider">Or continue with</span>
             </div>
 
-            <div className="w-full flex justify-center mb-6">
+            </>)}
+            <div className={`w-full flex justify-center mb-6 ${ticket ? 'hidden' : ''}`}>
               <div id="google-signin-btn-container"></div>
             </div>
 

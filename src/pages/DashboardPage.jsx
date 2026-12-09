@@ -14,9 +14,14 @@ import {
   Settings,
   TrendingUp,
   PlusCircle,
-  Pencil
+  Pencil,
+  Wallet,
+  IndianRupee
 } from 'lucide-react';
 import VerifyEmailBanner from '../components/VerifyEmailBanner';
+import PaymentsModal from '../components/PaymentsModal';
+import SetupWizard from '../components/SetupWizard';
+import { getViewAs } from '../utils/viewAs';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 
@@ -36,12 +41,20 @@ export default function DashboardPage() {
     deleteDraft, 
     deleteDocument,
     setDocuments,
+    refreshDocuments,
     setTemplateId,
     company,
+    profile,
   } = useDocument();
+
+  // Payments dialog for one invoice
+  const [paymentsDoc, setPaymentsDoc] = useState(null);
+  // Always show current balances and Overdue status
+  React.useEffect(() => { refreshDocuments(); }, [refreshDocuments]);
 
   // Plan & usage summary for the side card (same data as the Account page)
   const [account, setAccount] = useState(null);
+  const [wizardClosed, setWizardClosed] = useState(false);
   React.useEffect(() => {
     const token = localStorage.getItem('invoicex_token');
     if (!token) return;
@@ -79,7 +92,7 @@ export default function DashboardPage() {
       if (!m) continue;
       const amount = Number(doc.amount) || 0;
       m.total += amount;
-      if (doc.status === 'Paid') m.paid += amount;
+      m.paid += Math.min(amount, Number(doc.amount_paid) || 0);
     }
     return months;
   }, [documents]);
@@ -88,6 +101,11 @@ export default function DashboardPage() {
   const totalInvoices = documents.filter(d => d.type === 'invoice').length;
   const totalQuotations = documents.filter(d => d.type === 'quotation').length;
   const totalDrafts = drafts.length;
+  // Money still owed on invoices (not cancelled), and how much of it is overdue
+  const openInvoices = documents.filter(d => d.type === 'invoice' && Number(d.balance) > 0);
+  const amountDue = openInvoices.reduce((sum, d) => sum + Number(d.balance), 0);
+  const overdueDocs = openInvoices.filter(d => d.status === 'Overdue');
+  const overdueAmount = overdueDocs.reduce((sum, d) => sum + Number(d.balance), 0);
   const downloads30d = account?.usage?.downloads_30d ?? 0;
 
   const handleCreateInvoiceAction = () => {
@@ -120,7 +138,7 @@ export default function DashboardPage() {
     ? 'bg-violet-50 text-violet-700 border border-violet-100'
     : 'bg-blue-50 text-blue-700 border border-blue-100');
 
-  const getStatusColor = (status, type) => {
+  const getStatusColor = (status) => {
     const s = (status || '').toLowerCase();
     if (s === 'paid' || s === 'accepted') {
       return 'bg-emerald-50 text-emerald-700 border border-emerald-100';
@@ -164,6 +182,12 @@ export default function DashboardPage() {
   const handleStatusChange = async (docId, newStatus) => {
     const token = localStorage.getItem('invoicex_token');
     if (!token) return;
+    // Paid / Partially Paid come from recorded payments: open the payments dialog instead
+    const target = documents.find(d => d.id === docId);
+    if (target?.type === 'invoice' && (newStatus === 'Paid' || newStatus === 'Partially Paid')) {
+      setPaymentsDoc(target);
+      return;
+    }
     try {
       const res = await fetch(`/api/documents/${docId}/status`, {
         method: 'PATCH',
@@ -174,7 +198,14 @@ export default function DashboardPage() {
         body: JSON.stringify({ status: newStatus })
       });
       if (res.ok) {
-        setDocuments(prev => prev.map(d => (d.id === docId ? { ...d, status: newStatus } : d)));
+        const data = await res.json().catch(() => ({}));
+        setDocuments(prev => prev.map(d => {
+          if (d.id !== docId) return d;
+          const paid = data.amount_paid !== undefined ? Number(data.amount_paid) : Number(d.amount_paid) || 0;
+          const status = data.status || newStatus;
+          return { ...d, status, amount_paid: paid, balance: d.type === 'invoice' && status !== 'Cancelled' ? Number(d.amount) - paid : 0 };
+        }));
+        if (data.status && data.status !== newStatus && data.message) alert(data.message);
       } else {
         const err = await res.json();
         alert(`Failed to update status: ${err.error || 'Unknown error'}`);
@@ -220,6 +251,10 @@ export default function DashboardPage() {
           <VerifyEmailBanner email={account.user.email} />
         )}
 
+        {account && profile && !account.user.onboarded && !wizardClosed && account.user.role !== 'superadmin' && !getViewAs() && (
+          <SetupWizard name={account.user.name} onClose={() => setWizardClosed(true)} />
+        )}
+
         {/* Welcome Header */}
         <div className="bg-white border border-slate-200/80 rounded-3xl p-6 sm:p-8 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 relative overflow-hidden">
           <div className="absolute top-0 right-0 w-40 h-40 bg-brand-cyan/5 rounded-full blur-2xl pointer-events-none"></div>
@@ -239,8 +274,21 @@ export default function DashboardPage() {
           </button>
         </div>
 
-        {/* Quick Stats Grid (4 items) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-6">
+        {/* Quick Stats Grid */}
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-6">
+          <div className="col-span-2 md:col-span-1 bg-white border border-slate-200/85 p-5 sm:p-6 rounded-3xl shadow-sm">
+            <div className="flex items-center justify-between text-slate-400">
+              <span className="text-[10px] font-bold uppercase tracking-wider">Amount Due</span>
+              <IndianRupee className="w-4 h-4 text-rose-500" />
+            </div>
+            <div className="text-2xl font-black text-slate-900 tracking-tight mt-2.5">₹{amountDue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</div>
+            <p className={`text-[9px] mt-1.5 font-bold uppercase tracking-wider ${overdueDocs.length ? 'text-rose-600' : 'text-slate-450'}`}>
+              {overdueDocs.length
+                ? `₹${overdueAmount.toLocaleString('en-IN', { maximumFractionDigits: 0 })} overdue · ${overdueDocs.length} invoice${overdueDocs.length === 1 ? '' : 's'}`
+                : `${openInvoices.length} unpaid invoice${openInvoices.length === 1 ? '' : 's'}`}
+            </p>
+          </div>
+
           <div className="bg-white border border-slate-200/85 p-5 sm:p-6 rounded-3xl shadow-sm">
             <div className="flex items-center justify-between text-slate-400">
               <span className="text-[10px] font-bold uppercase tracking-wider">Total Invoices</span>
@@ -365,7 +413,7 @@ export default function DashboardPage() {
               <div className="h-56 flex flex-col items-center justify-center text-center border border-dashed border-slate-200 rounded-2xl px-6">
                 <TrendingUp className="w-6 h-6 text-slate-300 mb-2" />
                 <p className="text-xs font-bold text-slate-500">No invoices in the last 6 months yet</p>
-                <p className="text-[11px] text-slate-400 mt-1">Your monthly totals will appear here as you create invoices. Mark them Paid to see what you've collected.</p>
+                <p className="text-[11px] text-slate-400 mt-1">Your monthly totals will appear here as you create invoices. Record payments to see what you've collected.</p>
               </div>
             )}
           </div>
@@ -416,6 +464,12 @@ export default function DashboardPage() {
               className="relative w-full mt-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-950 text-xs font-bold transition-all shadow cursor-pointer text-center"
             >
               Manage plan & account
+            </button>
+            <button
+              onClick={() => navigate('/help')}
+              className="relative w-full mt-2 py-2 rounded-xl text-slate-300 hover:text-white text-[11px] font-bold cursor-pointer text-center"
+            >
+              Help & quick guide
             </button>
           </div>
         </div>
@@ -592,6 +646,7 @@ export default function DashboardPage() {
                           <th className="p-4">Date</th>
                           <th className="p-4">Status & Tracking</th>
                           <th className="p-4 text-right">Grand Total</th>
+                          <th className="p-4 text-right">Balance Due</th>
                           <th className="p-4 text-center">Action</th>
                         </tr>
                       </thead>
@@ -617,7 +672,7 @@ export default function DashboardPage() {
                                     <option value="Issued">Issued</option>
                                     <option value="Paid">Paid</option>
                                     <option value="Partially Paid">Partially Paid</option>
-                                    <option value="Overdue">Overdue</option>
+                                    <option value="Overdue" disabled>Overdue (automatic)</option>
                                     <option value="Cancelled">Cancelled</option>
                                   </>
                                 ) : (
@@ -632,7 +687,19 @@ export default function DashboardPage() {
                               </select>
                             </td>
                             <td className="p-4 text-right font-bold text-slate-900">₹ {Number(doc.amount).toLocaleString('en-IN')}</td>
+                            <td className={`p-4 text-right font-bold ${Number(doc.balance) > 0 ? (doc.status === 'Overdue' ? 'text-rose-600' : 'text-slate-900') : 'text-slate-400'}`}>
+                              {doc.type !== 'invoice' ? '—' : Number(doc.balance) > 0 ? `₹ ${Number(doc.balance).toLocaleString('en-IN')}` : doc.status === 'Cancelled' ? '—' : 'Paid'}
+                            </td>
                             <td className="p-4 text-center flex items-center justify-center gap-1.5">
+                              {doc.type === 'invoice' && (
+                                <button
+                                  onClick={() => setPaymentsDoc(doc)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white text-[10px] font-bold transition-colors cursor-pointer"
+                                  title="Record payments and get receipts"
+                                >
+                                  <Wallet className="w-3 h-3" /> Payments
+                                </button>
+                              )}
                               {doc.type === 'quotation' && (doc.status || 'Sent') === 'Accepted' && (
                                 <button
                                   onClick={() => handleConvertQuotation(doc.id)}
@@ -682,6 +749,14 @@ export default function DashboardPage() {
 
       </main>
       <Footer />
+
+      {paymentsDoc && (
+        <PaymentsModal
+          docId={paymentsDoc.id}
+          onClose={() => setPaymentsDoc(null)}
+          onChanged={() => refreshDocuments()}
+        />
+      )}
     </div>
   );
 }

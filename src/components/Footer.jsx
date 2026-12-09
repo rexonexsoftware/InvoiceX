@@ -33,7 +33,7 @@ export default function Footer() {
         setStatus('error');
         setMsg(data.error || 'Failed to join.');
       }
-    } catch (err) {
+    } catch {
       setStatus('error');
       setMsg('Connection error.');
     }
@@ -47,12 +47,8 @@ export default function Footer() {
           
           {/* Brand & Tagline */}
           <div className="lg:col-span-5 text-left">
-            <div className="flex items-center gap-2 mb-4">
-              <img 
-                src="/logo.png" 
-                alt="INVOICEX Logo" 
-                className="h-9 w-auto object-contain" 
-              />
+            <div className="flex items-center mb-4">
+              <img src="/logo-full-light.png" alt="INVOICEX - Digital Invoicing Partner" className="h-12 w-auto object-contain" />
             </div>
             <p className="text-xs sm:text-sm text-slate-400 max-w-sm leading-relaxed mb-6 font-semibold">
               Simple invoicing for Indian businesses: GST invoices and quotations with your branding, ready to download in minutes.
@@ -67,6 +63,7 @@ export default function Footer() {
                 <li><button type="button" onClick={() => goToSection(navigate, 'features')} className="hover:text-white transition-colors cursor-pointer">Features</button></li>
                 <li><Link to="/templates" className="hover:text-white transition-colors">Templates</Link></li>
                 <li><button type="button" onClick={() => goToSection(navigate, 'pricing')} className="hover:text-white transition-colors cursor-pointer">Pricing</button></li>
+                <li><Link to="/help" className="hover:text-white transition-colors">Help</Link></li>
               </ul>
             </div>
             <div>

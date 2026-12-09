@@ -2,10 +2,12 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDocument } from '../context/DocumentContext';
 import InvoiceMockup from '../components/InvoiceMockup';
+import A4Page from '../components/A4Page';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { downloadAsPDF, downloadAsImage } from '../utils/exportUtils';
 import { ShareModal, EmailModal } from '../components/ShareDocumentModals';
+import PaymentsModal from '../components/PaymentsModal';
 import { 
   ArrowLeft, 
   Settings2, 
@@ -18,7 +20,8 @@ import {
   Crown,
   Share2,
   Mail,
-  Loader2
+  Loader2,
+  Wallet
 } from 'lucide-react';
 
 export default function PreviewPage() {
@@ -140,7 +143,7 @@ export default function PreviewPage() {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [duplicateSuccess, setDuplicateSuccess] = useState(false);
   // Share / Email dialogs work on the saved document, so it is saved before they open
-  const [shareDialog, setShareDialog] = useState(null); // { type: 'share' | 'email', docId }
+  const [shareDialog, setShareDialog] = useState(null); // { type: 'share' | 'email' | 'payments', docId }
   const [opening, setOpening] = useState('');
 
   const openShareDialog = async (type) => {
@@ -431,6 +434,21 @@ export default function PreviewPage() {
                 </span>
               </button>
 
+              {/* Payments (invoices) */}
+              {details.docType === 'invoice' && (
+                <button
+                  onClick={() => openShareDialog('payments')}
+                  disabled={!!opening}
+                  className="p-2 hover:bg-white rounded-xl text-slate-500 hover:text-slate-850 transition-all cursor-pointer relative group disabled:opacity-60"
+                  title="Record payments and get receipts"
+                >
+                  {opening === 'payments' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wallet className="w-4 h-4" />}
+                  <span className="absolute -bottom-8 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white text-[9px] font-bold px-2 py-0.5 rounded shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50">
+                    Payments
+                  </span>
+                </button>
+              )}
+
               {/* Print */}
               <button
                 onClick={handlePrint}
@@ -534,10 +552,10 @@ export default function PreviewPage() {
       )}
 
       {/* Main mockup canvas section */}
-      <div className="flex-1 w-full max-w-[850px] mx-auto p-4 sm:p-8 overflow-x-auto print:p-0 print:m-0 print:max-w-none">
-        <div className="min-w-[768px] md:min-w-0 md:w-full">
+      <div className="flex-1 w-full max-w-[1080px] mx-auto px-3 py-4 sm:p-8 print:p-0 print:m-0 print:max-w-none">
+        <A4Page>
           <InvoiceMockup />
-        </div>
+        </A4Page>
       </div>
 
       {shareDialog?.type === 'share' && (
@@ -555,6 +573,18 @@ export default function PreviewPage() {
             setShowLimitModal(true);
           }}
           onClose={() => setShareDialog(null)}
+        />
+      )}
+      {shareDialog?.type === 'payments' && (
+        <PaymentsModal
+          docId={shareDialog.docId}
+          onClose={() => setShareDialog(null)}
+          onChanged={({ status, amountPaid, paymentsCount }) => {
+            // Keep the invoice on screen in step: Paid amount, Balance due and status
+            updateDetails('paidAmount', amountPaid);
+            updateDetails('paymentsRecorded', paymentsCount);
+            if (status) updateDetails('status', status);
+          }}
         />
       )}
       {shareDialog?.type === 'email' && (

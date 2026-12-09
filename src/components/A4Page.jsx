@@ -1,44 +1,45 @@
 import { useEffect, useRef, useState } from 'react';
 
-export const A4_WIDTH = 794; // A4 at 96 DPI
-const A4_HEIGHT = 1123;
+// The document is laid out on an A4-shaped page 662 px wide (A4 proportions, 297/210), exactly as it is
+// printed / exported, then scaled to the space on screen. 662 px (not the 794 px of A4 at 96 dpi) makes
+// all text print about 20% larger: small labels come out around 9-10 pt on paper.
+const A4_WIDTH = 662;
+const A4_HEIGHT = Math.round(A4_WIDTH * 297 / 210);
 
-/**
- * Lays a document out at true A4 width and scales it down to fit the available width,
- * so a template looks the same in a thumbnail, the builder pane and the full preview.
- * Laying it out in a narrow column instead makes text and tables wrap differently.
- *
- * cropAspect (width / height): show only the top of the page in a box of that shape.
- */
-export default function A4Page({ children, maxScale = 1, cropAspect, interactive = false, className = '' }) {
-  const wrapRef = useRef(null);
-  const pageRef = useRef(null);
-  const [scale, setScale] = useState(0);
-  const [height, setHeight] = useState(A4_HEIGHT);
+export default function A4Page({ children, maxScale = 1.55 }) {
+  const outerRef = useRef(null);
+  const innerRef = useRef(null);
+  const [box, setBox] = useState({ scale: 1, height: A4_HEIGHT, offset: 0 });
 
   useEffect(() => {
-    const wrap = wrapRef.current;
-    const page = pageRef.current;
-    if (!wrap || !page) return;
-    const roWrap = new ResizeObserver(([e]) => setScale(Math.min(maxScale, e.contentRect.width / A4_WIDTH)));
-    const roPage = new ResizeObserver(([e]) => setHeight(e.contentRect.height));
-    roWrap.observe(wrap);
-    roPage.observe(page);
-    return () => { roWrap.disconnect(); roPage.disconnect(); };
+    const outer = outerRef.current;
+    const inner = innerRef.current;
+    if (!outer || !inner) return undefined;
+    const update = () => {
+      const scale = Math.min(maxScale, outer.clientWidth / A4_WIDTH);
+      setBox({ scale, height: inner.offsetHeight, offset: Math.max(0, (outer.clientWidth - A4_WIDTH * scale) / 2) });
+    };
+    const ro = new ResizeObserver(update);
+    ro.observe(outer);
+    ro.observe(inner);
+    update();
+    return () => ro.disconnect();
   }, [maxScale]);
 
-  const boxWidth = A4_WIDTH * scale;
-  const boxHeight = cropAspect ? boxWidth / cropAspect : height * scale;
-
   return (
-    <div ref={wrapRef} className="w-full">
-      <div className={`relative mx-auto overflow-hidden ${className}`}
-        style={{ width: boxWidth, height: boxHeight, visibility: scale ? 'visible' : 'hidden' }}>
-        <div ref={pageRef}
-          className={`absolute top-0 left-0 ${interactive ? '' : 'pointer-events-none select-none'}`}
-          style={{ width: A4_WIDTH, transform: `scale(${scale})`, transformOrigin: 'top left' }}>
-          {children}
-        </div>
+    <div ref={outerRef} className="w-full print:!h-auto" style={{ height: box.height * box.scale }}>
+      {/* the document fills at least one full A4 page */}
+      <style>{'[data-a4-scaler] > * { flex: 1 0 auto; }'}</style>
+      <div
+        ref={innerRef}
+        data-a4-scaler=""
+        className="print:!transform-none print:!ml-0"
+        style={{
+          width: A4_WIDTH, minHeight: A4_HEIGHT, display: 'flex', flexDirection: 'column',
+          transform: `scale(${box.scale})`, transformOrigin: 'top left', marginLeft: box.offset,
+        }}
+      >
+        {children}
       </div>
     </div>
   );

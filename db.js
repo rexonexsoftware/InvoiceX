@@ -75,6 +75,15 @@ async function createTables() {
         password_set TINYINT(1) NOT NULL DEFAULT 1,
         email_verified TINYINT(1) NOT NULL DEFAULT 0,
         password_changed_at DATETIME NULL,
+        trial_used_at TIMESTAMP NULL,
+        totp_enabled TINYINT(1) NOT NULL DEFAULT 0,
+        totp_secret VARCHAR(255) NULL,
+        totp_pending VARCHAR(255) NULL,
+        totp_backup_codes JSON NULL,
+        totp_last_step BIGINT NULL,
+        sessions_revoked_at DATETIME(3) NULL,
+        announcements_opt_out TINYINT(1) NOT NULL DEFAULT 0,
+        onboarded_at TIMESTAMP NULL,
         role VARCHAR(50) NOT NULL DEFAULT 'user',
         status VARCHAR(50) NOT NULL DEFAULT 'active',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -113,6 +122,7 @@ async function createTables() {
         email VARCHAR(255),
         website VARCHAR(255),
         bankDetails TEXT,
+        upi_id VARCHAR(100) NULL,
         logo MEDIUMTEXT NULL,
         signature VARCHAR(255) NULL,
         doc_defaults JSON NULL,
@@ -141,10 +151,13 @@ async function createTables() {
         name VARCHAR(100) NOT NULL,
         key_name VARCHAR(50) NOT NULL UNIQUE,
         price DECIMAL(10, 2) NOT NULL,
+        yearly_price DECIMAL(10, 2) NULL,
         storage_limit_mb INT NOT NULL DEFAULT 50,
         download_limit INT NOT NULL DEFAULT 10,
         premium_templates BOOLEAN NOT NULL DEFAULT FALSE,
         tier INT NOT NULL DEFAULT 0,
+        rzp_plan_monthly VARCHAR(40) NULL,
+        rzp_plan_yearly VARCHAR(40) NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
@@ -169,8 +182,14 @@ async function createTables() {
         user_id INT PRIMARY KEY,
         plan_id INT NOT NULL,
         status VARCHAR(50) NOT NULL DEFAULT 'active',
+        billing_period VARCHAR(10) NOT NULL DEFAULT 'monthly',
+        is_trial TINYINT(1) NOT NULL DEFAULT 0,
+        auto_renew TINYINT(1) NOT NULL DEFAULT 0,
+        rzp_subscription_id VARCHAR(40) NULL,
         starts_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         ends_at TIMESTAMP NULL,
+        reminder_sent_for TIMESTAMP NULL,
+        expired_notice_for TIMESTAMP NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
         FOREIGN KEY (plan_id) REFERENCES subscription_plans(id)
@@ -279,6 +298,43 @@ async function createTables() {
     console.log('Default templates seeded (existing rows left untouched).');
 
     // 8. Documents Table
+    // Each customer's saved clients and products/services (Step 2 items 5 and 6)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS customers (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        name VARCHAR(150) NOT NULL,
+        company_name VARCHAR(150) NULL,
+        email VARCHAR(254) NULL,
+        phone VARCHAR(30) NULL,
+        gstin VARCHAR(15) NULL,
+        address TEXT NULL,
+        shipping_address TEXT NULL,
+        state VARCHAR(80) NULL,
+        notes VARCHAR(500) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_customers_user_name (user_id, name),
+        CONSTRAINT fk_customers_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS products (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        name VARCHAR(200) NOT NULL,
+        description VARCHAR(500) NULL,
+        hsn_code VARCHAR(20) NULL,
+        unit VARCHAR(20) NULL,
+        price DECIMAL(15,2) NOT NULL DEFAULT 0,
+        tax_rate DECIMAL(5,2) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_products_user_name (user_id, name),
+        CONSTRAINT fk_products_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
     await pool.query(`
       CREATE TABLE IF NOT EXISTS documents (
         id VARCHAR(100) NOT NULL,
@@ -287,7 +343,9 @@ async function createTables() {
         type VARCHAR(50) NOT NULL,
         number VARCHAR(100) NOT NULL,
         clientName VARCHAR(255) NOT NULL,
+        customer_id INT NULL,
         amount DECIMAL(15, 2) NOT NULL,
+        amount_paid DECIMAL(15, 2) NOT NULL DEFAULT 0,
         date DATE NOT NULL,
         due_date DATE NULL,
         validity_date DATE NULL,
@@ -303,10 +361,31 @@ async function createTables() {
         templateId VARCHAR(100) NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (user_id, id),
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        INDEX idx_documents_customer (customer_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        CONSTRAINT fk_documents_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Documents table checked/created.');
+
+    // Payments received against invoices (Step 2 item 7)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS document_payments (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        document_id VARCHAR(100) NOT NULL,
+        receipt_seq INT NOT NULL,
+        amount DECIMAL(15,2) NOT NULL,
+        paid_on DATE NOT NULL,
+        method VARCHAR(30) NOT NULL,
+        reference VARCHAR(100) NULL,
+        note VARCHAR(500) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_document_payments_receipt (user_id, receipt_seq),
+        INDEX idx_document_payments_doc (user_id, document_id),
+        CONSTRAINT fk_document_payments_doc FOREIGN KEY (user_id, document_id) REFERENCES documents(user_id, id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
 
     // Dynamic schema migration for documents table if already existed previously
     try {
@@ -424,6 +503,7 @@ async function createTables() {
         user_id INT NOT NULL,
         ip_address VARCHAR(100) NULL,
         user_agent TEXT NULL,
+        method VARCHAR(20) NULL,
         logged_in_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -434,17 +514,19 @@ async function createTables() {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS payments (
         id INT AUTO_INCREMENT PRIMARY KEY,
-        user_id INT NOT NULL,
+        user_id INT NULL, -- NULL once the account is deleted (the payment record is kept)
         plan_id INT NOT NULL,
+        billing_period VARCHAR(10) NOT NULL DEFAULT 'monthly',
         amount DECIMAL(10, 2) NOT NULL,
         currency VARCHAR(10) DEFAULT 'INR',
         gateway VARCHAR(50) NOT NULL,
         transaction_id VARCHAR(255) NOT NULL,
         order_id VARCHAR(100) NULL,
+        subscription_id VARCHAR(40) NULL,
         status VARCHAR(50) NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         UNIQUE KEY uq_payments_txn (transaction_id),
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
         FOREIGN KEY (plan_id) REFERENCES subscription_plans(id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
@@ -457,6 +539,7 @@ async function createTables() {
         order_id VARCHAR(100) NOT NULL UNIQUE,
         user_id INT NOT NULL,
         plan_id INT NOT NULL,
+        billing_period VARCHAR(10) NOT NULL DEFAULT 'monthly',
         amount_paise INT NOT NULL,
         currency VARCHAR(10) NOT NULL DEFAULT 'INR',
         coupon_code VARCHAR(50) NULL,
@@ -471,6 +554,108 @@ async function createTables() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     console.log('Payment orders table checked/created.');
+
+    // 11c. Razorpay subscriptions (auto-renewal) and the GST invoice for every subscription payment
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS rzp_subscriptions (
+        id VARCHAR(40) PRIMARY KEY,
+        user_id INT NOT NULL,
+        plan_id INT NOT NULL,
+        billing_period VARCHAR(10) NOT NULL,
+        amount_paise INT NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'created',
+        gateway VARCHAR(20) NOT NULL DEFAULT 'razorpay',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_rzp_subs_user (user_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (plan_id) REFERENCES subscription_plans(id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS error_logs (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        fingerprint CHAR(40) NOT NULL,
+        source VARCHAR(10) NOT NULL,
+        message VARCHAR(500) NOT NULL,
+        stack TEXT NULL,
+        context VARCHAR(500) NULL,
+        user_id INT NULL,
+        user_agent VARCHAR(300) NULL,
+        count INT NOT NULL DEFAULT 1,
+        first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        resolved_at TIMESTAMP NULL,
+        alerted_at TIMESTAMP NULL,
+        UNIQUE KEY uq_error_fingerprint (fingerprint),
+        KEY idx_error_last_seen (last_seen)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS announcements (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        subject VARCHAR(150) NOT NULL,
+        message TEXT NOT NULL,
+        button_label VARCHAR(40) NULL,
+        button_url VARCHAR(500) NULL,
+        audience VARCHAR(10) NOT NULL DEFAULT 'all',
+        sent_by INT NULL,
+        recipients INT NOT NULL DEFAULT 0,
+        sent_count INT NOT NULL DEFAULT 0,
+        failed_count INT NOT NULL DEFAULT 0,
+        status VARCHAR(10) NOT NULL DEFAULT 'sending',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        finished_at TIMESTAMP NULL,
+        FOREIGN KEY (sent_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS subscription_events (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NULL,
+        plan_id INT NULL,
+        event VARCHAR(20) NOT NULL,
+        billing_period VARCHAR(10) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        KEY idx_sub_events_time (created_at),
+        KEY idx_sub_events_user (user_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS subscription_invoices (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        invoice_number VARCHAR(40) NOT NULL UNIQUE,
+        fy VARCHAR(7) NOT NULL,
+        seq INT NOT NULL,
+        user_id INT NULL,
+        payment_id INT NULL,
+        transaction_id VARCHAR(255) NOT NULL,
+        issued_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        doc_kind VARCHAR(20) NOT NULL DEFAULT 'tax_invoice',
+        seller JSON NOT NULL,
+        buyer JSON NOT NULL,
+        plan_name VARCHAR(100) NOT NULL,
+        billing_period VARCHAR(10) NOT NULL,
+        period_start DATE NULL,
+        period_end DATE NULL,
+        sac VARCHAR(10) NOT NULL,
+        taxable_value DECIMAL(10, 2) NOT NULL,
+        cgst DECIMAL(10, 2) NOT NULL DEFAULT 0,
+        sgst DECIMAL(10, 2) NOT NULL DEFAULT 0,
+        igst DECIMAL(10, 2) NOT NULL DEFAULT 0,
+        gst_rate DECIMAL(5, 2) NOT NULL DEFAULT 0,
+        total DECIMAL(10, 2) NOT NULL,
+        UNIQUE KEY uq_sub_invoice_seq (fy, seq),
+        UNIQUE KEY uq_sub_invoice_txn (transaction_id),
+        INDEX idx_sub_invoice_user (user_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+        FOREIGN KEY (payment_id) REFERENCES payments(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
 
     // 12. Template Assets Table
     await pool.query(`
@@ -689,6 +874,12 @@ async function createTables() {
       `);
       console.log('Default system settings seeded.');
     }
+    // Settings added later: inserted only if missing, so admin changes are kept
+    await pool.query(`
+      INSERT IGNORE INTO system_settings (settings_key, settings_value) VALUES
+      ('billing_gstin', ''), ('billing_state', ''), ('billing_sac', '997331'),
+      ('billing_gst_rate', '18'), ('billing_invoice_prefix', 'IX'), ('trial_days', '14');
+    `);
 
     // 22. Newsletter Subscribers Table
     await pool.query(`
@@ -740,6 +931,16 @@ const MIGRATION_FILES = [
   'migrations/2026-12-07_user_extras.sql',
   'migrations/2026-12-08_email_auth_documents.sql',
   'migrations/2026-12-08_document_sharing.sql',
+  'migrations/2026-12-08_customers_products.sql',
+  'migrations/2026-12-08_payments.sql',
+  'migrations/2026-12-08_upi.sql',
+  'migrations/2026-12-08_subscription_billing.sql',
+  'migrations/2026-12-08_security.sql',
+  'migrations/2026-12-08_data_rights.sql',
+  'migrations/2026-12-08_subscription_events.sql',
+  'migrations/2026-12-08_admin_tools.sql',
+  'migrations/2026-12-08_onboarding.sql',
+  'migrations/2026-12-08_operations.sql',
 ];
 
 async function verifySchema() {
@@ -768,6 +969,26 @@ async function verifySchema() {
     ['auth_tokens', 'token_hash'],
     ['document_shares', 'token'],
     ['document_emails', 'recipients'],
+    ['customers', 'gstin'],
+    ['products', 'hsn_code'],
+    ['documents', 'customer_id'],
+    ['documents', 'amount_paid'],
+    ['document_payments', 'receipt_seq'],
+    ['company_profiles', 'upi_id'],
+    ['subscription_plans', 'yearly_price'],
+    ['user_subscriptions', 'auto_renew'],
+    ['users', 'trial_used_at'],
+    ['payments', 'subscription_id'],
+    ['subscription_events', 'event'],
+    ['users', 'announcements_opt_out'],
+    ['users', 'onboarded_at'],
+    ['error_logs', 'fingerprint'],
+    ['announcements', 'audience'],
+    ['rzp_subscriptions', 'status'],
+    ['subscription_invoices', 'invoice_number'],
+    ['users', 'totp_enabled'],
+    ['users', 'sessions_revoked_at'],
+    ['login_history', 'method'],
   ];
   const requiredIndexes = [
     ['template_versions', 'uq_template_version'],

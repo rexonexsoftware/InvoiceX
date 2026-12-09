@@ -9,6 +9,32 @@ import TemplatePreviewFrame from '../../components/TemplatePreviewFrame';
 import { RewardsEditor, UserExtrasPanel } from './AdminExtras';
 import { rewardToPayload } from '../../utils/extras';
 import BuiltInTemplatePreview from '../../components/BuiltInTemplatePreview';
+import AdminRevenue from './AdminRevenue';
+import MiniBarChart from './MiniBarChart';
+
+// Fill gaps so every day / month shows (the server returns only those with data)
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function signupDays(rows = []) {
+  const out = [];
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(); d.setDate(d.getDate() - i);
+    const key = ymd(d);
+    out.push({ label: d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }), short: d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }), value: Number(rows.find(r => r.date === key)?.count || 0) });
+  }
+  return out;
+}
+function revenueMonths(rows = []) {
+  const out = [];
+  for (let i = 11; i >= 0; i--) {
+    const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i);
+    const key = ymd(d).slice(0, 7);
+    out.push({ label: d.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }), short: d.toLocaleDateString('en-IN', { month: 'short' }), value: Number(rows.find(r => r.period === key)?.revenue || 0) });
+  }
+  return out;
+}
+import AdminAnnouncements from './AdminAnnouncements';
+import AdminHealth from './AdminHealth';
+import { startViewAs } from '../../utils/viewAs';
 import {
   Users,
   CreditCard,
@@ -60,7 +86,7 @@ export default function AdminDashboard() {
   }, [user, navigate]);
 
   // Tab state
-  const [activeTab, setActiveTab] = useState('overview'); // 'overview', 'users', 'plans', 'payments', 'templates', 'coupons', 'notifications', 'tickets', 'settings', 'audit'
+  const [activeTab, setActiveTab] = useState(() => new URLSearchParams(window.location.hash.split('?')[1] || '').get('tab') || 'overview'); // 'overview', 'users', 'plans', 'payments', 'templates', 'coupons', 'notifications', 'tickets', 'settings', 'audit'
 
   // Global Data states
   const [kpis, setKpis] = useState(null);
@@ -239,6 +265,32 @@ export default function AdminDashboard() {
       if (res.ok) {
         fetchAllData();
       }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  // Support: a customer lost their phone and backup codes
+  const handleReset2fa = async (u) => {
+    if (!confirm(`Turn off two-factor login for ${u.email}? Only do this after checking it is really them. They are signed out everywhere and get an email.`)) return;
+    try {
+      const res = await fetch(`/api/admin/users/${u.id}/reset-2fa`, { method: 'POST', headers: getHeaders() });
+      const data = await res.json().catch(() => ({}));
+      alert(data.message || data.error || 'Done.');
+      if (res.ok) fetchAllData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  // Support: open the customer's account exactly as they see it (read-only, 30 minutes, audited)
+  const handleViewAs = async (u) => {
+    if (!confirm(`Open ${u.email}'s account as they see it? It is read-only, ends in 30 minutes, and is recorded in the audit log.`)) return;
+    try {
+      const res = await fetch(`/api/admin/users/${u.id}/view-as`, { method: 'POST', headers: getHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return alert(data.error || 'Could not open the view.');
+      startViewAs(data);
     } catch (err) {
       console.error(err);
     }
@@ -598,13 +650,16 @@ export default function AdminDashboard() {
             { id: 'overview', name: 'Overview Dashboard', icon: <Layers className="w-4 h-4" /> },
             { id: 'users', name: 'User Directory', icon: <Users className="w-4 h-4" /> },
             { id: 'plans', name: 'Subscription Plans', icon: <Crown className="w-4 h-4" /> },
+            { id: 'revenue', name: 'Revenue & Renewals', icon: <TrendingUp className="w-4 h-4" /> },
             { id: 'payments', name: 'Payments & Ledger', icon: <CreditCard className="w-4 h-4" /> },
             { id: 'templates', name: 'Template Manager', icon: <FileText className="w-4 h-4" /> },
             { id: 'coupons', name: 'Discount Coupons', icon: <Percent className="w-4 h-4" /> },
             { id: 'notifications', name: 'Promo & Banners', icon: <Megaphone className="w-4 h-4" /> },
+            { id: 'announcements', name: 'Email Announcements', icon: <Megaphone className="w-4 h-4" /> },
             { id: 'tickets', name: 'Support Tickets', icon: <LifeBuoy className="w-4 h-4" /> },
             { id: 'settings', name: 'Feature Flags & System', icon: <Settings className="w-4 h-4" /> },
             { id: 'audit', name: 'System Audit Logs', icon: <Terminal className="w-4 h-4" /> },
+            { id: 'errors', name: 'Errors & Backups', icon: <AlertTriangle className="w-4 h-4" /> },
             { id: 'newsletter', name: 'Newsletter List', icon: <Users className="w-4 h-4" /> },
           ].map(tab => (
             <button
@@ -690,58 +745,24 @@ export default function AdminDashboard() {
                       <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm">
                         <div className="flex justify-between items-center mb-6">
                           <div>
-                            <h3 className="text-xs font-black text-slate-950 uppercase tracking-widest">User Growth Trend</h3>
-                            <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">Total registrants daily logged summary.</p>
+                            <h3 className="text-xs font-black text-slate-950 uppercase tracking-widest">New Sign-ups</h3>
+                            <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">New accounts per day, last 30 days.</p>
                           </div>
                         </div>
                         
-                        <div className="relative h-48 w-full flex items-end">
-                          <svg className="absolute inset-0 w-full h-full" viewBox="0 0 500 200" preserveAspectRatio="none">
-                            <defs>
-                              <linearGradient id="growthGlow" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="0%" stopColor="#007BFF" stopOpacity="0.1" />
-                                <stop offset="100%" stopColor="#00C6FF" stopOpacity="0" />
-                              </linearGradient>
-                            </defs>
-                            <path d="M 0,200 L 0,160 Q 120,110 250,70 T 500,40 L 500,200 Z" fill="url(#growthGlow)" />
-                            <path d="M 0,160 Q 120,110 250,70 T 500,40" fill="none" stroke="#007BFF" strokeWidth="3" strokeLinecap="round" />
-                          </svg>
-                          <div className="absolute left-2 bottom-2 text-[9px] font-bold text-slate-400 font-mono select-none">
-                            Start of Month
-                          </div>
-                          <div className="absolute right-2 bottom-2 text-[9px] font-bold text-slate-400 font-mono select-none">
-                            Today
-                          </div>
-                        </div>
+                        <MiniBarChart height={176} color="#2563eb" data={signupDays(analyticsData?.userGrowth)} emptyText="No sign-ups in the last 30 days." />
                       </div>
 
                       {/* Revenue growth trend line graph */}
                       <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm">
                         <div className="flex justify-between items-center mb-6">
                           <div>
-                            <h3 className="text-xs font-black text-slate-950 uppercase tracking-widest">Gross Revenue Growth</h3>
-                            <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">Monthly billing gross stats records.</p>
+                            <h3 className="text-xs font-black text-slate-950 uppercase tracking-widest">Revenue by Month</h3>
+                            <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">Successful plan payments per month, last 12 months.</p>
                           </div>
                         </div>
 
-                        <div className="relative h-48 w-full flex items-end">
-                          <svg className="absolute inset-0 w-full h-full" viewBox="0 0 500 200" preserveAspectRatio="none">
-                            <defs>
-                              <linearGradient id="revGlow" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="0%" stopColor="#10B981" stopOpacity="0.1" />
-                                <stop offset="100%" stopColor="#10B981" stopOpacity="0" />
-                              </linearGradient>
-                            </defs>
-                            <path d="M 0,200 L 0,180 Q 120,150 250,90 T 500,20 L 500,200 Z" fill="url(#revGlow)" />
-                            <path d="M 0,180 Q 120,150 250,90 T 500,20" fill="none" stroke="#10B981" strokeWidth="3" strokeLinecap="round" />
-                          </svg>
-                          <div className="absolute left-2 bottom-2 text-[9px] font-bold text-slate-400 font-mono select-none">
-                            Jan 2026
-                          </div>
-                          <div className="absolute right-2 bottom-2 text-[9px] font-bold text-slate-400 font-mono select-none">
-                            Today
-                          </div>
-                        </div>
+                        <MiniBarChart height={176} color="#059669" format={(v) => `₹${Number(v).toLocaleString('en-IN')}`} data={revenueMonths(analyticsData?.revenueTrend)} emptyText="No plan payments in the last 12 months." />
                       </div>
                     </div>
                   </div>
@@ -974,6 +995,24 @@ export default function AdminDashboard() {
                                     >
                                       <Edit2 className="w-3.5 h-3.5" />
                                     </button>
+                                    {u.role !== 'superadmin' && (
+                                      <button
+                                        onClick={() => handleViewAs(u)}
+                                        className="px-2 py-1.5 border border-slate-200 rounded-lg hover:bg-violet-50 hover:text-violet-700 text-slate-500 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                        title="See this account exactly as the customer sees it (read-only)"
+                                      >
+                                        View as
+                                      </button>
+                                    )}
+                                    {!!u.totp_enabled && (
+                                      <button
+                                        onClick={() => handleReset2fa(u)}
+                                        className="px-2 py-1.5 border border-slate-200 rounded-lg hover:bg-amber-50 hover:text-amber-700 text-slate-500 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                        title="Two-factor login is on. Turn it off if the customer lost their phone."
+                                      >
+                                        2FA off
+                                      </button>
+                                    )}
                                     <button
                                       onClick={() => handleDeleteUser(u.id)}
                                       className="p-1.5 border border-slate-200 rounded-lg hover:bg-rose-50 hover:text-rose-600 text-slate-400 cursor-pointer"
@@ -1011,6 +1050,9 @@ export default function AdminDashboard() {
                             <div className="text-right">
                               <span className="text-2xl font-black text-slate-950">₹{plan.price}</span>
                               <span className="text-[10px] text-slate-400 block font-semibold mt-0.5">/ Month</span>
+                              {Number(plan.price) > 0 && (
+                                <span className="text-[10px] text-slate-500 block font-bold">₹{plan.yearly_price ?? Number(plan.price) * 10} / Year</span>
+                              )}
                             </div>
                           </div>
 
@@ -1043,6 +1085,9 @@ export default function AdminDashboard() {
                 )}
 
                 {/* 4. PAYMENTS & TRANSACTIONS */}
+                {activeTab === 'revenue' && <AdminRevenue />}
+                {activeTab === 'announcements' && <AdminAnnouncements />}
+                {activeTab === 'errors' && <AdminHealth />}
                 {activeTab === 'payments' && (
                   <div className="space-y-6">
                     {/* Header bar filters */}
@@ -1082,7 +1127,12 @@ export default function AdminDashboard() {
                           <tbody className="divide-y divide-slate-100 text-slate-700 font-semibold">
                             {filteredPayments.map(p => (
                               <tr key={p.id} className="hover:bg-slate-50/50">
-                                <td className="p-4 font-mono font-bold text-slate-900 select-all">{p.transaction_id}</td>
+                                <td className="p-4 font-mono font-bold text-slate-900">
+                                  <span className="select-all">{p.transaction_id}</span>
+                                  {p.invoice_number && (
+                                    <a href={`#/billing-invoice/${p.id}`} className="block font-sans text-[10px] text-brand-blue hover:underline mt-0.5">Invoice {p.invoice_number}</a>
+                                  )}
+                                </td>
                                 <td className="p-4">
                                   <div className="font-extrabold text-slate-900">{p.user_name}</div>
                                   <div className="text-[10px] text-slate-400 mt-0.5">{p.user_email}</div>
@@ -1562,6 +1612,53 @@ export default function AdminDashboard() {
                           <p className="text-[10px] text-slate-400 font-semibold mt-1">0 means payments are not refundable (except mistakes and where the law requires).</p>
                         </div>
 
+                        <div className="pt-4 border-t border-slate-100">
+                          <p className="text-xs font-extrabold text-slate-900">GST invoices for plan payments</p>
+                          <p className="text-[10px] text-slate-400 font-semibold mt-0.5">Printed on the invoice customers get for every plan payment. Prices include GST. Without a GSTIN, a bill of supply without GST is issued.</p>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Our GSTIN</label>
+                            <input value={systemSettings.billing_gstin ?? ''} maxLength={15}
+                              onChange={(e) => setSystemSettings({ ...systemSettings, billing_gstin: e.target.value.toUpperCase() })}
+                              placeholder="e.g. 29ABCDE1234F1Z5" className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold uppercase" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Our state</label>
+                            <input value={systemSettings.billing_state ?? ''}
+                              onChange={(e) => setSystemSettings({ ...systemSettings, billing_state: e.target.value })}
+                              placeholder="e.g. 29-Karnataka" className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">SAC code</label>
+                            <input value={systemSettings.billing_sac ?? ''}
+                              onChange={(e) => setSystemSettings({ ...systemSettings, billing_sac: e.target.value })}
+                              placeholder="997331" className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">GST rate</label>
+                            <select value={systemSettings.billing_gst_rate ?? '18'}
+                              onChange={(e) => setSystemSettings({ ...systemSettings, billing_gst_rate: e.target.value })}
+                              className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold cursor-pointer">
+                              {['0', '5', '12', '18', '28'].map(r => <option key={r} value={r}>{r}%</option>)}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Invoice number prefix</label>
+                            <input value={systemSettings.billing_invoice_prefix ?? ''} maxLength={4}
+                              onChange={(e) => setSystemSettings({ ...systemSettings, billing_invoice_prefix: e.target.value.toUpperCase() })}
+                              placeholder="IX" className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold uppercase" />
+                            <p className="text-[10px] text-slate-400 font-semibold mt-1">e.g. IX/26-27/00001</p>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Free Pro trial (days)</label>
+                            <input type="number" min="0" max="60" value={systemSettings.trial_days ?? ''}
+                              onChange={(e) => setSystemSettings({ ...systemSettings, trial_days: e.target.value })}
+                              placeholder="14" className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold" />
+                            <p className="text-[10px] text-slate-400 font-semibold mt-1">0 turns the trial off.</p>
+                          </div>
+                        </div>
+
                         <div>
                           <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Global Maintenance Mode</label>
                           <select
@@ -1893,6 +1990,19 @@ export default function AdminDashboard() {
                   onChange={(e) => setEditPlanData({ ...editPlanData, price: Number(e.target.value) })}
                   className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
                 />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Pricing (INR / Year)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editPlanData.yearly_price ?? ''}
+                  onChange={(e) => setEditPlanData({ ...editPlanData, yearly_price: e.target.value === '' ? null : Number(e.target.value) })}
+                  placeholder={`Empty = 10 x monthly (₹${(Number(editPlanData.price) || 0) * 10})`}
+                  className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue font-semibold"
+                />
+                <p className="text-[10px] text-slate-400 font-semibold mt-1">Prices include GST. Changing a price affects new purchases; existing auto-renewals keep their price.</p>
               </div>
 
               <div className="grid grid-cols-2 gap-4">

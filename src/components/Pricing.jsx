@@ -14,7 +14,7 @@ const PITCH = {
 };
 
 const COMMON = [
-  'Unlimited invoices, quotations and drafts',
+  'Invoices, quotations and drafts',
   'GST: CGST/SGST/IGST, HSN/SAC, amount in words',
   'Your logo, business details and numbering',
 ];
@@ -95,6 +95,9 @@ export default function Pricing() {
                   ? (included === templates.length ? `All ${included} templates` : `${included} of ${templates.length} templates`)
                   : (tier >= 2 ? 'Premium templates' : 'Standard templates'),
                 'PDF, image, Word and Excel export',
+                Number(plan.storage_limit_mb) < 0
+                  ? 'No storage limit'
+                  : `${Number(plan.storage_limit_mb) >= 1024 ? `${Number(plan.storage_limit_mb) / 1024} GB` : `${plan.storage_limit_mb} MB`} storage (thousands of invoices)`,
                 ...COMMON,
               ];
 

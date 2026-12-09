@@ -92,7 +92,7 @@
   <footer class="ixa-foot">
     <div>
       <span class="ixa-label">Payment details</span>
-      <p class="ixa-muted ixa-pre">{{ company.bankDetails }}</p>
+      <p class="ixa-muted ixa-pre">{{ company.bankDetails }}</p>{% if has_upi_qr %}<div style="display:flex;align-items:center;gap:10px;margin-top:8px"><img src="{{ upi_qr }}" alt="UPI QR code" style="width:96px;height:96px;flex:none"><div style="font-size:10px;line-height:1.45"><strong>Scan to pay {{ upi_amount }}</strong><br>with any UPI app<br>UPI ID: {{ upi_id }}</div></div>{% endif %}
     </div>
     <div>
       {% if terms %}<span class="ixa-label">Terms</span><p class="ixa-muted ixa-pre">{{ terms }}</p>{% endif %}

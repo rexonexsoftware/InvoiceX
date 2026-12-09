@@ -42,7 +42,9 @@ Client: `client.name`, `client.companyName`, `client.address`, `client.shippingA
 
 **Money** (already formatted, e.g. `₹ 77,290.00`): `subtotal`, `discount`, `taxable_amount`, `tax`, `cgst`, `sgst`, `igst`, `cess`, `shipping`, `other_charges`, `round_off`, `grand_total`, `amount_paid`, `balance_due`, `amount_in_words`, `tax_rate`.
 
-**Flags** (true/false, for `{% if %}`): `is_invoice`, `is_quotation`, `gst_enabled`, `show_cgst_sgst` (same-state sale), `show_igst` (inter-state sale), `has_discount`, `has_cess`, `has_shipping`, `has_other_charges`, `has_round_off`, `has_payment`.
+**UPI payment QR** (only on invoices in ₹ that still have a balance, when the business has saved a UPI ID): `upi_qr` (an image source, use as `<img src="{{ upi_qr }}">`), `upi_id`, `upi_amount` (the balance, formatted). Wrap it in `{% if has_upi_qr %}`. If a template does not use `upi_qr`, InvoiceX adds a small QR block at the end of the invoice by itself.
+
+**Flags** (true/false, for `{% if %}`): `is_invoice`, `is_quotation`, `gst_enabled`, `show_cgst_sgst` (same-state sale), `show_igst` (inter-state sale), `has_discount`, `has_cess`, `has_shipping`, `has_other_charges`, `has_round_off`, `has_payment`, `has_upi_qr`.
 
 **Text:** `notes`, `terms`, `signature`.
 

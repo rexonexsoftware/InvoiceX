@@ -8,6 +8,7 @@ import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { renderTemplate } from '../utils/templateParser';
 import { buildTemplateData } from '../utils/templateData';
+import { qrPngDataUri } from '../utils/upi';
 import { canUseTemplate, requiredPlanLabel, sanitizeTemplateHtml, sanitizeTemplateCss } from '../utils/planAccess';
 import {
   ArrowLeft,
@@ -2340,7 +2341,7 @@ export default function CustomizePage() {
                         <div className="w-full h-full p-1 border flex flex-col items-center justify-center rounded-xl" style={{ backgroundColor: '#ffffff', borderColor: el.styling?.borderColor || '#e2e8f0' }}>
                           {el.content ? (
                             <img
-                              src={`https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(el.content)}`}
+                              src={(() => { try { return qrPngDataUri(el.content, 6); } catch { return ''; } })()}
                               alt="Scan QR Code"
                               className="w-full h-full object-contain"
                             />

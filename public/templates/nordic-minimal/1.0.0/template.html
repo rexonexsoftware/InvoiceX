@@ -63,7 +63,7 @@
   </section>
 
   <footer class="ixn-foot">
-    <div><p class="ixn-k">Payment</p><p class="ixn-pre ixn-dim">{{ company.bankDetails }}</p></div>
+    <div><p class="ixn-k">Payment</p><p class="ixn-pre ixn-dim">{{ company.bankDetails }}</p>{% if has_upi_qr %}<div style="display:flex;align-items:center;gap:10px;margin-top:8px"><img src="{{ upi_qr }}" alt="UPI QR code" style="width:96px;height:96px;flex:none"><div style="font-size:10px;line-height:1.45"><strong>Scan to pay {{ upi_amount }}</strong><br>with any UPI app<br>UPI ID: {{ upi_id }}</div></div>{% endif %}</div>
     <div>{% if terms %}<p class="ixn-k">Terms</p><p class="ixn-pre ixn-dim">{{ terms }}</p>{% endif %}</div>
     <div><p class="ixn-k">Contact</p><p class="ixn-dim">{{ company.email }}</p><p class="ixn-dim">{{ company.phone }}</p><p class="ixn-sig">{{ signature }}</p></div>
   </footer>

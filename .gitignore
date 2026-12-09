@@ -30,3 +30,6 @@ dist-ssr
 
 # Emails saved locally when SMTP is not configured
 .dev-mailbox
+
+# Database backups (copy them off the server as well)
+backups

@@ -83,7 +83,7 @@
       <p class="ixg-h">Amount Chargeable (in words)</p>
       <p class="ixg-words-text">{{ amount_in_words }}</p>
       <p class="ixg-h ixg-mt">Bank Details</p>
-      <p class="ixg-pre">{{ company.bankDetails }}</p>
+      <p class="ixg-pre">{{ company.bankDetails }}</p>{% if has_upi_qr %}<div style="display:flex;align-items:center;gap:10px;margin-top:8px"><img src="{{ upi_qr }}" alt="UPI QR code" style="width:96px;height:96px;flex:none"><div style="font-size:10px;line-height:1.45"><strong>Scan to pay {{ upi_amount }}</strong><br>with any UPI app<br>UPI ID: {{ upi_id }}</div></div>{% endif %}
     </div>
     <table class="ixg-box ixg-totals">
       <tr><td>Total Before Discount</td><td>{{ subtotal }}</td></tr>

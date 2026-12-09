@@ -12,7 +12,7 @@ import path from 'path';
 
 const IS_PROD = process.env.NODE_ENV === 'production';
 export const APP_URL = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
-const DEV_MAILBOX = path.resolve('.dev-mailbox');
+const DEV_MAILBOX = path.resolve(process.env.DEV_MAILBOX_DIR || '.dev-mailbox');
 
 const smtpConfigured = Boolean(process.env.SMTP_HOST);
 const transport = smtpConfigured
@@ -78,7 +78,7 @@ function htmlToText(html) {
 // settings: { email_sender_name, email_support_address } from system_settings
 // fromName / replyTo override the sender (e.g. a customer's business sending its invoice)
 // attachments: [{ filename, content: Buffer, contentType }]
-export async function sendMail({ to, cc, subject, html, settings = {}, fromName, replyTo, attachments }) {
+export async function sendMail({ to, cc, subject, html, settings = {}, fromName, replyTo, attachments, headers }) {
   const senderName = String(fromName || settings.email_sender_name || 'InvoiceX').replace(/["<>\r\n]/g, '').slice(0, 80);
   const fromAddress = process.env.MAIL_FROM || process.env.SMTP_USER || 'no-reply@invoicex.local';
   const bareAddress = (fromAddress.match(/<([^>]+)>/) || [null, fromAddress])[1];
@@ -87,6 +87,7 @@ export async function sendMail({ to, cc, subject, html, settings = {}, fromName,
     from, to, cc, subject, html, text: htmlToText(html),
     replyTo: replyTo || settings.email_support_address || undefined,
     attachments,
+    headers,
   };
 
   if (!transport) {
@@ -158,7 +159,7 @@ export function passwordChangedMail({ name, brand, supportEmail }) {
   };
 }
 
-export function receiptMail({ name, brand, rows, supportEmail }) {
+export function receiptMail({ name, brand, rows, supportEmail, invoiceUrl }) {
   return {
     subject: `Payment received: ${brand}`,
     html: layout({
@@ -166,9 +167,20 @@ export function receiptMail({ name, brand, rows, supportEmail }) {
       heading: 'Thank you for your payment',
       paragraphs: [`Hi ${escapeHtml(name)},`, 'Your payment was successful and your plan is active.'],
       rows,
-      button: { label: 'View my account', url: appLink('account', { tab: 'billing' }) },
+      button: invoiceUrl
+        ? { label: 'View your GST invoice', url: invoiceUrl }
+        : { label: 'View my account', url: appLink('account', { tab: 'billing' }) },
       footer: `Keep this email for your records.${supportEmail ? ` Questions? Write to ${escapeHtml(supportEmail)}.` : ''}`,
     }),
+  };
+}
+
+// General-purpose notice (plan reminders, trial, security alerts, announcements).
+// paragraphs are HTML: escape any user-supplied text before passing it in.
+export function noticeMail({ brand, subject, heading, name, paragraphs = [], rows, button, footer }) {
+  return {
+    subject,
+    html: layout({ brand, heading, paragraphs: [...(name ? [`Hi ${escapeHtml(name)},`] : []), ...paragraphs], rows, button, footer }),
   };
 }
 

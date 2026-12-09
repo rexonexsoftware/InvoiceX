@@ -19,7 +19,7 @@ export default function FAQ() {
     },
     {
       question: 'Is there a free plan?',
-      answer: 'Yes. Every new account starts on the Free plan, with no card needed. You can create unlimited invoices and quotations, use the free templates, and download a limited number of documents every 30 days. Upgrade any time for more downloads and premium templates; see Pricing above.'
+      answer: 'Yes. Every new account starts on the Free plan, with no card needed. You can create invoices and quotations (the Free plan storage holds thousands), use the free templates, and download a limited number of documents every 30 days. Upgrade any time for more downloads and premium templates; see Pricing above.'
     },
     {
       question: 'Can I share invoices with clients?',

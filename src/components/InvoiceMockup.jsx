@@ -3,6 +3,7 @@ import { useDocument } from '../context/DocumentContext';
 import { renderTemplate } from '../utils/templateParser';
 import { sanitizeTemplateHtml, sanitizeTemplateCss } from '../utils/planAccess';
 import { buildTemplateData, convertNumberToWords } from '../utils/templateData';
+import { upiQrForDocument } from '../utils/upi';
 
 
 export default function InvoiceMockup({ isCustomizeMode = false, activeDragElement = null, handleDragStart = null }) {
@@ -338,7 +339,7 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
           </div>
           <div className="text-center sm:text-right">
             <span className="bg-gradient-to-r from-pink-500 to-purple-600 text-white text-xs font-black uppercase px-4 py-1.5 rounded-full shadow-sm tracking-wider inline-block mb-2">
-              {isQuote ? 'Quotation Sheet' : 'Tax Invoice'}
+              {isQuote ? 'Quotation Sheet' : isGst ? 'Tax Invoice' : 'Invoice'}
             </span>
             <p className="text-xs font-bold text-slate-700">Ref: <span className="text-purple-700 font-black">#{details.number}</span></p>
             <p className="text-[10px] text-slate-500 font-semibold">{details.date} • Due: {details.dueDate}</p>
@@ -447,7 +448,7 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
 
           <div className="mt-1">
             <h2 className="text-3xl font-serif font-black uppercase tracking-widest" style={{ color: themeColor }}>
-              {isQuote ? 'Estimate & Quotation' : 'Tax Invoice'}
+              {isQuote ? 'Estimate & Quotation' : isGst ? 'Tax Invoice' : 'Invoice'}
             </h2>
             <div className="flex flex-wrap justify-center items-center gap-3 text-xs mt-3 text-slate-500 font-semibold font-serif">
               <span>Doc No: <strong className="text-slate-900">{details.number}</strong></span>
@@ -561,7 +562,7 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
         {/* Document label details */}
         <div className="text-right flex flex-col items-end">
           <h2 className="text-2xl font-extrabold uppercase tracking-tight" style={{ color: themeColor }}>
-            {isQuote ? 'ESTIMATE / QUOTE' : 'TAX INVOICE'}
+            {isQuote ? 'ESTIMATE / QUOTE' : isGst ? 'TAX INVOICE' : 'INVOICE'}
           </h2>
           <div className="grid grid-cols-2 gap-x-3 text-xs mt-2 text-slate-655 font-semibold">
             <span className="text-slate-500 text-left sm:text-right">Document No:</span>
@@ -690,7 +691,7 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
       return `${base} border-b border-slate-100`;
     };
 
-    let wrapperClass = "mb-8 flex-1";
+    let wrapperClass = "mb-8";
     if (isPremium) {
       wrapperClass += " px-8 sm:px-12";
     }
@@ -762,6 +763,7 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
   };
 
   const renderTotalsAndDetails = () => {
+    const upi = upiQrForDocument({ company, details, totals });
     let containerClass = "grid grid-cols-1 sm:grid-cols-12 gap-6 items-start text-xs text-left mb-6";
     let wordsClass = "border border-slate-200 rounded-xl p-3.5 bg-slate-50/50 mb-6 text-left";
     
@@ -793,6 +795,24 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
               </div>
             )}
             
+            {upi && (
+              <div className={`flex items-center gap-3 ${
+                isElegant ? 'border border-amber-100/60 p-3 rounded-xl font-serif' :
+                isCorporate ? 'border-2 border-slate-300 p-3' :
+                isMinimal ? 'p-2 border-l-2 border-slate-800' :
+                'border border-slate-200 p-3 rounded-xl'
+              }`}>
+                <img src={upi.src} alt="UPI QR code" className="w-[96px] h-[96px] shrink-0" />
+                <div className="leading-snug">
+                  <h4 className="font-bold uppercase tracking-wider text-[10px] mb-1" style={{ color: isElegant ? '#B45309' : themeColor }}>
+                    Scan to pay {formatCurrency(upi.amount)}
+                  </h4>
+                  <p className="text-slate-600 font-medium">Use any UPI app</p>
+                  <p className="text-slate-600 font-medium break-all">UPI ID: {upi.upiId}</p>
+                </div>
+              </div>
+            )}
+
             {notes && (
               <div className={isElegant ? 'font-serif' : ''}>
                 <h4 className="font-bold text-slate-500 uppercase text-[9.5px] mb-1">Notes:</h4>
@@ -820,10 +840,12 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
               </div>
             )}
 
-            <div className="flex justify-between items-center text-slate-600 font-semibold">
-              <span>Taxable Value:</span>
-              <span className="font-bold text-slate-800">{formatCurrency(totals.taxableAmount)}</span>
-            </div>
+            {(details.gstEnabled || Number(details.taxPercentage) > 0) && (
+              <div className="flex justify-between items-center text-slate-600 font-semibold">
+                <span>Taxable Value:</span>
+                <span className="font-bold text-slate-800">{formatCurrency(totals.taxableAmount)}</span>
+              </div>
+            )}
 
             {details.gstEnabled ? (
               <>
@@ -852,9 +874,9 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
                   </div>
                 )}
               </>
-            ) : (
+            ) : Number(details.taxPercentage) > 0 && (
               <div className="flex justify-between items-center text-slate-600 font-semibold">
-                <span>Tax Amount ({details.taxPercentage}%):</span>
+                <span>Tax ({details.taxPercentage}%):</span>
                 <span className="font-bold text-slate-800">{formatCurrency(totals.taxAmount)}</span>
               </div>
             )}
@@ -921,7 +943,7 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
   };
 
   const renderFooter = () => {
-    let footerClass = `pt-6 border-t flex flex-col sm:flex-row justify-between items-end gap-6 text-left ${
+    let footerClass = `mt-auto pt-6 border-t flex flex-col sm:flex-row justify-between items-end gap-6 text-left ${
       isCustomizeMode ? 'hover:outline-2 hover:outline-dashed hover:outline-brand-blue/50 p-2' : ''
     }`;
     
@@ -985,10 +1007,12 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
   };
 
   if (customTemplate) {
-    const renderedHtml = renderTemplate(
-      customTemplate.html,
-      buildTemplateData({ company, client, details, items, totals, notes, terms, signature })
-    );
+    const templateData = buildTemplateData({ company, client, details, items, totals, notes, terms, signature });
+    let renderedHtml = renderTemplate(customTemplate.html, templateData);
+    // Templates made before the UPI QR existed get a small QR block at the end instead.
+    if (templateData.has_upi_qr && !/upi_qr/.test(customTemplate.html)) {
+      renderedHtml += `<div style="display:flex;align-items:center;gap:10px;margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0;font-size:11px;line-height:1.45;color:#334155"><img src="${templateData.upi_qr}" alt="UPI QR code" style="width:96px;height:96px;flex:none"><div><strong>Scan to pay ${templateData.upi_amount}</strong><br>with any UPI app<br>UPI ID: ${templateData.upi_id}</div></div>`;
+    }
 
     return (
       <div
@@ -1007,7 +1031,7 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
   return (
     <div
       id="invoice-mockup-printable"
-      className={`doc-light ${getWrapperClass()} ${getFontClass()} ${styling.fontSize}`}
+      className={`doc-light ${getWrapperClass()} ${getFontClass()} ${styling.fontSize} flex flex-col`}
       style={{ 
         backgroundColor: styling.bgColor,
         backgroundImage: matchedTemplate?.bg_image ? `url(${matchedTemplate.bg_image})` : undefined,
@@ -1047,12 +1071,12 @@ export default function InvoiceMockup({ isCustomizeMode = false, activeDragEleme
         </div>
       )}
 
-      <div className="relative z-10 flex flex-col">
+      <div className="relative z-10 flex flex-col flex-1">
         {/* Render modular sections depending on template configuration */}
         {renderHeader()}
         
-        {/* Wrap content parts inside a padded block for premium layout */}
-        <div className={isPremium ? "pt-6" : ""}>
+        {/* Wrap content parts inside a padded block for premium layout; the footer sits at the foot of the page */}
+        <div className={`${isPremium ? "pt-6" : ""} flex flex-col flex-1`}>
           {renderAddresses()}
           {renderTable()}
           {renderTotalsAndDetails()}

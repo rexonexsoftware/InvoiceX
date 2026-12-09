@@ -11,6 +11,14 @@ import { SampleDocument } from '../components/BuiltInTemplatePreview';
 export default function TemplatesPage() {
   const { user, subscription, templates: templatesFromContext, fetchSubscriptionActive, startNewDocument } = useDocument();
   // Set by "Change template" in the editor (read once, like the category filter)
+  // Set by "New" on the Customers page: the next document is billed to this customer
+  const [nextClient, setNextClient] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem('invoicex_next_client') || 'null'); } catch { return null; }
+  });
+  const cancelNextClient = () => {
+    sessionStorage.removeItem('invoicex_next_client');
+    setNextClient(null);
+  };
   const [keepDocument] = useState(() => {
     const keep = localStorage.getItem('invoicex_keep_document') === '1';
     localStorage.removeItem('invoicex_keep_document');
@@ -45,6 +53,10 @@ export default function TemplatesPage() {
   const [upgradeSuccessMsg, setUpgradeSuccessMsg] = useState('');
   const [pendingTemplateId, setPendingTemplateId] = useState(null);
   const [availablePlans, setAvailablePlans] = useState([]);
+  const [billingPeriod, setBillingPeriod] = useState('monthly');
+  const [autoRenew, setAutoRenew] = useState(false); // Razorpay subscription; no promo codes
+  const [trialBusy, setTrialBusy] = useState(false);
+  const [trialError, setTrialError] = useState('');
   const [freePlan, setFreePlan] = useState(null); // shown for comparison only, never purchasable
 
   // By default, Invoice category is active
@@ -317,22 +329,62 @@ export default function TemplatesPage() {
     }
   };
 
+  // After a successful payment (one-time or auto-renew): refresh the plan, then continue
+  const finishUpgrade = async (message = 'Payment Successful! Plan Upgraded.') => {
+    await fetchSubscriptionActive();
+    setUpgradeSuccessMsg(message);
+    setTimeout(() => {
+      setShowUpgradeModal(false);
+      setUpgradeSuccessMsg('');
+      setCouponCode('');
+      setCouponDiscount(null);
+      setCouponSuccess('');
+      setAutoRenew(false);
+      if (pendingTemplateId) {
+        openPendingTemplate(pendingTemplateId);
+        setPendingTemplateId(null);
+      }
+    }, 1500);
+  };
+
+  const confirmPayment = async (path, body, message) => {
+    const token = localStorage.getItem('invoicex_token');
+    try {
+      const verifyRes = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify(body)
+      });
+      const verifyData = await verifyRes.json();
+      if (verifyRes.ok) await finishUpgrade(message);
+      else alert(verifyData.error || 'Payment validation failed.');
+    } catch (err) {
+      console.error('Verification error:', err);
+      alert('Error verifying payment.');
+    } finally {
+      setIsProcessingUpgrade(false);
+    }
+  };
+
   const handleUpgradeSubmit = async (e) => {
     e.preventDefault();
     if (!selectedPlanId) return;
 
     setIsProcessingUpgrade(true);
+    const recurring = autoRenew;
     try {
       const token = localStorage.getItem('invoicex_token');
-      
-      // 1. Create order on backend
-      const orderRes = await fetch('/api/subscriptions/razorpay-order', {
+
+      // 1. Create the order (one-time) or the subscription (auto-renew) on the server; it sets the price
+      const orderRes = await fetch(recurring ? '/api/subscriptions/razorpay-subscription' : '/api/subscriptions/razorpay-order', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ planId: selectedPlanId, couponCode })
+        body: JSON.stringify(recurring
+          ? { planId: selectedPlanId, billingPeriod }
+          : { planId: selectedPlanId, couponCode, billingPeriod })
       });
       const orderData = await orderRes.json();
       if (orderRes.ok && !orderData.is_mock && !window.Razorpay) {
@@ -345,95 +397,44 @@ export default function TemplatesPage() {
         setIsProcessingUpgrade(false);
         return;
       }
+      const doneMessage = recurring ? 'Payment Successful! Your plan renews automatically.' : 'Payment Successful! Plan Upgraded.';
 
-      // 2. Open Razorpay checkout options or run mock simulation
-      if (orderData.is_mock || orderData.order_id.startsWith('order_mock_')) {
-        setTimeout(async () => {
-          try {
-            const verifyRes = await fetch('/api/subscriptions/upgrade', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-              },
-              // Mock mode (PAYMENT_MODE=mock on the server): the stored order is all that's needed
-              body: JSON.stringify({ razorpay_order_id: orderData.order_id })
-            });
-            const verifyData = await verifyRes.json();
-            if (verifyRes.ok) {
-              await fetchSubscriptionActive();
-              setUpgradeSuccessMsg('Payment Successful! Plan Upgraded.');
-              setTimeout(() => {
-                setShowUpgradeModal(false);
-                setUpgradeSuccessMsg('');
-                setCouponCode('');
-                setCouponDiscount(null);
-                setCouponSuccess('');
-                if (pendingTemplateId) {
-                  openPendingTemplate(pendingTemplateId);
-                  setPendingTemplateId(null);
-                }
-              }, 1500);
-            } else {
-              alert(verifyData.error || 'Payment validation failed.');
-            }
-          } catch (err) {
-            console.error('Verification error:', err);
-            alert('Error verifying payment.');
-          } finally {
-            setIsProcessingUpgrade(false);
-          }
-        }, 1500);
+      // 2. Mock mode (PAYMENT_MODE=mock on the server): the stored order/subscription is all that's needed
+      if (orderData.is_mock) {
+        setTimeout(() => confirmPayment(
+          recurring ? '/api/subscriptions/verify-subscription' : '/api/subscriptions/upgrade',
+          recurring ? { razorpay_subscription_id: orderData.subscription_id } : { razorpay_order_id: orderData.order_id },
+          doneMessage
+        ), 1500);
         return;
       }
 
+      const periodWord = orderData.billing_period === 'yearly' ? 'year' : 'month';
       const options = {
         key: orderData.key_id,
-        amount: orderData.amount,
-        currency: orderData.currency,
         name: 'INVOICEX',
-        description: orderData.plan_name ? `Upgrade to ${orderData.plan_name}` : 'Upgrade Plan',
-        order_id: orderData.order_id,
-        handler: async function (response) {
-          // 3. Confirm and upgrade on payment success
-          try {
-            const verifyRes = await fetch('/api/subscriptions/upgrade', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-              },
-              body: JSON.stringify({
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_signature: response.razorpay_signature
-              })
-            });
-            const verifyData = await verifyRes.json();
-            if (verifyRes.ok) {
-              await fetchSubscriptionActive(); // Refresh plan from the server
-              setUpgradeSuccessMsg('Payment Successful! Plan Upgraded.');
-              setTimeout(() => {
-                setShowUpgradeModal(false);
-                setUpgradeSuccessMsg('');
-                setCouponCode('');
-                setCouponDiscount(null);
-                setCouponSuccess('');
-                if (pendingTemplateId) {
-                  openPendingTemplate(pendingTemplateId);
-                  setPendingTemplateId(null);
-                }
-              }, 1500);
-            } else {
-              alert(verifyData.error || 'Payment validation failed.');
+        description: orderData.plan_name
+          ? `${orderData.plan_name}, ${recurring ? `renews every ${periodWord}` : `1 ${periodWord}`}`
+          : 'Upgrade Plan',
+        ...(recurring
+          ? { subscription_id: orderData.subscription_id }
+          : { amount: orderData.amount, currency: orderData.currency, order_id: orderData.order_id }),
+        // 3. Confirm on the server once Razorpay reports success
+        handler: (response) => confirmPayment(
+          recurring ? '/api/subscriptions/verify-subscription' : '/api/subscriptions/upgrade',
+          recurring
+            ? {
+              razorpay_subscription_id: response.razorpay_subscription_id || orderData.subscription_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature
             }
-          } catch (err) {
-            console.error('Verification error:', err);
-            alert('Error verifying payment.');
-          } finally {
-            setIsProcessingUpgrade(false);
-          }
-        },
+            : {
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_signature: response.razorpay_signature
+            },
+          doneMessage
+        ),
         prefill: {
           name: user.name,
           email: user.email
@@ -457,11 +458,33 @@ export default function TemplatesPage() {
     }
   };
 
+  const handleStartTrial = async () => {
+    setTrialBusy(true);
+    setTrialError('');
+    try {
+      const res = await fetch('/api/subscriptions/start-trial', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('invoicex_token')}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not start the trial.');
+      await finishUpgrade(data.message || 'Your free trial has started.');
+    } catch (err) {
+      setTrialError(err.message);
+    } finally {
+      setTrialBusy(false);
+    }
+  };
+
+  // Price of a plan for the chosen period (yearly_total comes from the server)
+  const periodPrice = (plan) => Number(billingPeriod === 'yearly' ? plan.yearly_total : plan.price);
+  const yearlySaving = (plan) => Math.max(0, Number(plan.price) * 12 - Number(plan.yearly_total));
+
   const calculateTotalCost = () => {
     const active = availablePlans.find(p => p.id === selectedPlanId);
     if (!active) return 0;
-    let cost = Number(active.price);
-    if (couponDiscount) {
+    let cost = periodPrice(active);
+    if (couponDiscount && !autoRenew) {
       if (couponDiscount.discount_type === 'percent') {
         cost = cost * (1 - Number(couponDiscount.discount_value) / 100);
       } else if (couponDiscount.discount_type === 'flat') {
@@ -473,7 +496,7 @@ export default function TemplatesPage() {
 
   const getOriginalCost = () => {
     const active = availablePlans.find(p => p.id === selectedPlanId);
-    return active ? Number(active.price).toFixed(2) : '0.00';
+    return active ? periodPrice(active).toFixed(2) : '0.00';
   };
 
   return (
@@ -482,6 +505,17 @@ export default function TemplatesPage() {
       
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-12">
         
+        {nextClient && !keepDocument && (
+          <div className="mb-6 bg-blue-50 border border-blue-100 rounded-2xl px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-left">
+            <p className="text-xs font-bold text-blue-900">
+              Pick a template for the new document for <span className="font-black">{nextClient.name}</span>. Their details will be filled in.
+            </p>
+            <button type="button" onClick={cancelNextClient} className="self-start sm:self-auto text-[11px] font-bold text-blue-700 hover:underline cursor-pointer">
+              Start without a customer
+            </button>
+          </div>
+        )}
+
         {/* Section Header */}
         <div className="text-left mb-12">
           <Link 
@@ -623,8 +657,19 @@ export default function TemplatesPage() {
 
       {/* Canva-style Checkout Upgrade modal */}
       {showUpgradeModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md z-50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-[32px] max-w-4xl w-full shadow-2xl border border-slate-200 animate-fadeIn grid grid-cols-1 md:grid-cols-12 overflow-hidden my-8">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-4"
+          onClick={(e) => { if (e.target === e.currentTarget) setShowUpgradeModal(false); }}>
+          {/* Never taller than the window: the content scrolls inside, the close button stays in view */}
+          <div className="relative bg-white rounded-[28px] sm:rounded-[32px] max-w-4xl w-full max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] shadow-2xl border border-slate-200 animate-fadeIn overflow-hidden flex">
+          <button
+            type="button"
+            onClick={() => setShowUpgradeModal(false)}
+            aria-label="Close"
+            className="absolute top-3 right-3 sm:top-4 sm:right-4 z-20 p-2 bg-white/90 hover:bg-white border border-slate-200 rounded-full cursor-pointer text-slate-600 hover:text-slate-950 shadow-sm transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+          <div className="w-full overflow-y-auto overscroll-contain grid grid-cols-1 md:grid-cols-12">
             
             {/* Left Side: Benefits & Plan Selection */}
             <div className="md:col-span-7 bg-slate-900 text-white p-8 sm:p-10 flex flex-col justify-between relative overflow-hidden">
@@ -637,13 +682,6 @@ export default function TemplatesPage() {
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Premium Subscription</span>
                   </div>
-                  <button 
-                    type="button"
-                    onClick={() => setShowUpgradeModal(false)}
-                    className="md:hidden p-1 bg-white/5 hover:bg-white/10 border border-white/10 rounded-full cursor-pointer"
-                  >
-                    <X className="w-4 h-4 text-white" />
-                  </button>
                 </div>
 
                 <h3 className="text-2xl font-black tracking-tight leading-tight">Unlock Canva-style Creator Experience</h3>
@@ -657,8 +695,33 @@ export default function TemplatesPage() {
                   </p>
                 )}
                 
+                {subscription?.trial?.available && (
+                  <div className="mt-6 rounded-2xl border border-violet-300/30 bg-violet-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-extrabold text-white">Not sure yet? Try Pro free for {subscription.trial.days} days</p>
+                      <p className="text-[10px] text-slate-300 font-semibold mt-0.5">No card needed. Nothing is charged; you go back to Free when it ends.</p>
+                      {trialError && <p className="text-[10px] text-rose-300 font-bold mt-1">{trialError}</p>}
+                    </div>
+                    <button type="button" onClick={handleStartTrial} disabled={trialBusy}
+                      className="px-4 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 disabled:opacity-60 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap">
+                      {trialBusy ? 'Starting…' : 'Start free trial'}
+                    </button>
+                  </div>
+                )}
+
+                {/* Monthly / yearly */}
+                <div className="mt-8 inline-flex p-1 rounded-xl bg-white/5 border border-white/10" role="radiogroup" aria-label="Billing period">
+                  {[['monthly', 'Monthly'], ['yearly', 'Yearly']].map(([id, label]) => (
+                    <button key={id} type="button" role="radio" aria-checked={billingPeriod === id}
+                      onClick={() => setBillingPeriod(id)}
+                      className={`px-4 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${billingPeriod === id ? 'bg-white text-slate-950' : 'text-slate-300 hover:text-white'}`}>
+                      {label}{id === 'yearly' && <span className={`ml-1.5 text-[9px] ${billingPeriod === id ? 'text-emerald-600' : 'text-emerald-300'}`}>2 months free</span>}
+                    </button>
+                  ))}
+                </div>
+
                 {/* Plan Options Selector cards */}
-                <div className="mt-8 space-y-4">
+                <div className="mt-4 space-y-4">
                   {freePlan && (
                     // Information only: Free can't be bought, and switching to it would forfeit a paid plan
                     <div className="w-full px-4 py-3 rounded-2xl border border-dashed border-white/10 bg-white/[0.02] flex items-center justify-between gap-4 select-none" aria-disabled="true">
@@ -703,13 +766,16 @@ export default function TemplatesPage() {
                             )}
                           </p>
                           <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">
-                            {plan.download_limit === -1 ? 'Unlimited' : `${plan.download_limit} monthly`} downloads | {plan.premium_templates === 1 ? 'Premium templates unlocked' : 'Standard templates only'}
+                            {plan.download_limit === -1 ? 'Unlimited' : `${plan.download_limit} monthly`} downloads | {plan.storage_limit_mb >= 1024 ? `${plan.storage_limit_mb / 1024} GB` : `${plan.storage_limit_mb} MB`} storage | {plan.premium_templates === 1 ? 'Premium templates' : 'Standard templates'}
                           </p>
                         </div>
                       </div>
                       <div className="text-right">
-                        <span className="text-lg font-black tracking-tight">₹{plan.price}</span>
-                        <span className="text-[9px] text-slate-400 block mt-0.5 uppercase tracking-wide">/ Month</span>
+                        <span className="text-lg font-black tracking-tight">₹{periodPrice(plan).toLocaleString('en-IN')}</span>
+                        <span className="text-[9px] text-slate-400 block mt-0.5 uppercase tracking-wide">/ {billingPeriod === 'yearly' ? 'Year' : 'Month'}</span>
+                        {billingPeriod === 'yearly' && yearlySaving(plan) > 0 && (
+                          <span className="text-[9px] text-emerald-300 block font-bold">Save ₹{yearlySaving(plan).toLocaleString('en-IN')}</span>
+                        )}
                       </div>
                     </button>
                   ))}
@@ -726,14 +792,6 @@ export default function TemplatesPage() {
             {/* Right Side: Payment checkout form */}
             <form onSubmit={handleUpgradeSubmit} className="md:col-span-5 p-8 sm:p-10 flex flex-col justify-between bg-white text-left relative">
               
-              {/* Close Button (Desktop Only) */}
-              <button 
-                type="button"
-                onClick={() => setShowUpgradeModal(false)}
-                className="hidden md:flex absolute top-6 right-6 p-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-full cursor-pointer text-slate-500 hover:text-slate-900 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
 
               {upgradeSuccessMsg ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-center space-y-4 py-10">
@@ -747,12 +805,25 @@ export default function TemplatesPage() {
                 <div className="space-y-5">
                   <h4 className="text-lg font-black text-slate-900 tracking-tight">Billing Checkout</h4>
 
+                  {/* Auto-renew (Razorpay subscription) */}
+                  <label className="flex items-start gap-2.5 p-3.5 rounded-2xl border border-slate-200 bg-slate-50 cursor-pointer">
+                    <input type="checkbox" checked={autoRenew} onChange={(e) => setAutoRenew(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300" />
+                    <span>
+                      <span className="block text-xs font-bold text-slate-900">Renew automatically every {billingPeriod === 'yearly' ? 'year' : 'month'}</span>
+                      <span className="block text-[10px] text-slate-500 font-semibold mt-0.5 leading-relaxed">
+                        Razorpay charges the same card or UPI each {billingPeriod === 'yearly' ? 'year' : 'month'}. We email you 3 days before. Turn it off any time on your Account page. Promo codes can't be used with auto-renew.
+                      </span>
+                    </span>
+                  </label>
+
                   {/* Coupon Validation Input */}
-                  <div>
+                  <div className={autoRenew ? 'opacity-50 pointer-events-none' : ''} aria-disabled={autoRenew}>
                     <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">Discount Coupon</label>
                     <div className="flex gap-2">
                       <input
                         type="text"
+                        disabled={autoRenew}
                         value={couponCode}
                         onChange={(e) => { setCouponCode(e.target.value.toUpperCase()); setCouponError(''); setCouponSuccess(''); }}
                         className="w-full text-xs px-3.5 py-2.5 border border-slate-200 bg-slate-50 rounded-xl focus:outline-none focus:border-brand-blue uppercase font-semibold"
@@ -798,7 +869,7 @@ export default function TemplatesPage() {
                       <span>Subtotal:</span>
                       <span className="font-bold text-slate-900">₹{getOriginalCost()}</span>
                     </div>
-                    {couponDiscount && Number(couponDiscount.discount_value) > 0 && (
+                    {couponDiscount && !autoRenew && Number(couponDiscount.discount_value) > 0 && (
                       <div className="flex justify-between text-emerald-600">
                         <span>Discount Coupon ({couponDiscount.code}):</span>
                         <span className="font-bold">- ₹{(getOriginalCost() - calculateTotalCost()).toFixed(2)}</span>
@@ -808,6 +879,12 @@ export default function TemplatesPage() {
                       <span>Total Charge:</span>
                       <span className="text-slate-950">₹{calculateTotalCost()}</span>
                     </div>
+                    <p className="text-[10px] text-slate-500 font-semibold">
+                      {autoRenew
+                        ? `Then ₹${getOriginalCost()} every ${billingPeriod === 'yearly' ? 'year' : 'month'} until you turn it off.`
+                        : `For 1 ${billingPeriod === 'yearly' ? 'year' : 'month'}. Doesn't renew by itself.`}
+                      {' '}Prices include GST. A GST invoice is in your billing history.
+                    </p>
                   </div>
 
                   <button
@@ -825,7 +902,7 @@ export default function TemplatesPage() {
                       </span>
                     ) : (
                       <>
-                        Pay & Upgrade Plan
+                        {autoRenew ? 'Pay & Turn On Auto-Renew' : 'Pay & Upgrade Plan'}
                         <ArrowRight className="w-4 h-4" />
                       </>
                     )}
@@ -833,6 +910,7 @@ export default function TemplatesPage() {
                 </div>
               )}
             </form>
+          </div>
           </div>
         </div>
       )}

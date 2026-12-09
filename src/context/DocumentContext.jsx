@@ -1,4 +1,5 @@
 import React, { createContext, useState, useContext, useEffect, useCallback } from 'react';
+import { getViewAs, endViewAs } from '../utils/viewAs';
 
 // Exported so previews can render a document with overridden data (see BuiltInTemplatePreview)
 export const DocumentContext = createContext();
@@ -16,7 +17,8 @@ const DEFAULT_COMPANY = {
   website: '',
   gstNumber: '',
   state: '',
-  bankDetails: ''
+  bankDetails: '',
+  upiId: ''
 };
 
 const DEFAULT_CLIENT = {
@@ -87,7 +89,8 @@ const companyFromProfile = (p) => ({
   website: p?.website || '',
   gstNumber: p?.gstNumber || '',
   state: p?.state || '',
-  bankDetails: p?.bankDetails || ''
+  bankDetails: p?.bankDetails || '',
+  upiId: p?.upiId || ''
 });
 
 
@@ -123,6 +126,7 @@ export function DocumentProvider({ children }) {
   const [company, setCompany] = useState(DEFAULT_COMPANY);
   const [client, setClient] = useState(DEFAULT_CLIENT);
   const [details, setDetails] = useState(DEFAULT_DETAILS);
+  const [storageFull, setStorageFull] = useState(null); // message when the plan's storage refused a save
   const [items, setItems] = useState(DEFAULT_ITEMS);
   const [notes, setNotes] = useState(FALLBACK_DOC_DEFAULTS.notes);
   const [terms, setTerms] = useState(FALLBACK_DOC_DEFAULTS.terms);
@@ -335,7 +339,11 @@ export function DocumentProvider({ children }) {
 
     localStorage.removeItem('invoicex_draft');
     setCompany(companyFromProfile(p));
-    setClient(DEFAULT_CLIENT);
+    // "New invoice" from the Customers page starts already billed to that customer
+    let nextClient = null;
+    try { nextClient = JSON.parse(sessionStorage.getItem('invoicex_next_client') || 'null'); } catch { /* ignore */ }
+    sessionStorage.removeItem('invoicex_next_client');
+    setClient(nextClient ? { ...DEFAULT_CLIENT, ...nextClient } : DEFAULT_CLIENT);
     setItems([blankItem()]);
     setDetails({
       ...DEFAULT_DETAILS,
@@ -411,6 +419,8 @@ export function DocumentProvider({ children }) {
       } catch (_) {
         throw new Error('Connection failed: Invalid server response.');
       }
+      // Two-factor login is on: the login page asks for the code next
+      if (data.twoFactorRequired) return { twoFactorRequired: true, ticket: data.ticket };
       setUser(data.user);
       localStorage.setItem('invoicex_user', JSON.stringify(data.user));
       localStorage.setItem('invoicex_token', data.token);
@@ -468,6 +478,7 @@ export function DocumentProvider({ children }) {
         throw new Error(errData.error || 'Google Sign In failed');
       }
       const data = await res.json();
+      if (data.twoFactorRequired) return { twoFactorRequired: true, ticket: data.ticket };
       setUser(data.user);
       localStorage.setItem('invoicex_user', JSON.stringify(data.user));
       localStorage.setItem('invoicex_token', data.token);
@@ -479,7 +490,28 @@ export function DocumentProvider({ children }) {
     }
   }, [fetchUserData]);
 
+  // Second step of sign-in: the code from the authenticator app (or a backup code)
+  const loginSecondStep = useCallback(async (ticket, code) => {
+    const res = await fetch('/api/login/2fa', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket, code })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || 'Sign-in failed.');
+      err.code = data.code;
+      throw err;
+    }
+    setUser(data.user);
+    localStorage.setItem('invoicex_user', JSON.stringify(data.user));
+    localStorage.setItem('invoicex_token', data.token);
+    await fetchUserData(data.token);
+    return true;
+  }, [fetchUserData]);
+
   const logout = useCallback(async () => {
+    if (getViewAs()) { endViewAs(); return; } // leaving a support view returns to the admin session
     const token = localStorage.getItem('invoicex_token');
     if (token) {
       try {
@@ -525,6 +557,7 @@ export function DocumentProvider({ children }) {
       if (res.status === 401 && url.includes('/api/') && !url.includes('/api/logout') && !handling) {
         const body = await res.clone().json().catch(() => null);
         if (body?.code === 'SESSION_EXPIRED') {
+          if (getViewAs()) { endViewAs(); return new Promise(() => {}); }
           handling = true;
           localStorage.removeItem('invoicex_token'); // so logout doesn't call the server again
           await logoutRef.current();
@@ -555,8 +588,16 @@ export function DocumentProvider({ children }) {
           body: JSON.stringify(doc)
         });
         const data = await res.json().catch(() => ({}));
+        if (res.status === 413) setStorageFull(data.error || 'Your storage is full.');
         if (!res.ok) return { ok: false, error: data.error || 'Could not save this document.', code: data.code };
+        setStorageFull(null);
         savedStatus = data.status || null;
+        // Remember which saved customer this document belongs to (the server adds new clients to the list)
+        if (data.customerId !== undefined) {
+          setClient(prev => (prev.name === doc.client?.name && prev.customerId !== data.customerId
+            ? { ...prev, customerId: data.customerId }
+            : prev));
+        }
       } catch (err) {
         console.error('Error saving document to database:', err);
         return { ok: false, error: 'Could not reach the server. Your document was not saved.' };
@@ -594,6 +635,16 @@ export function DocumentProvider({ children }) {
     });
     return { ok: true, status: savedStatus };
   }, [totals]);
+
+  // Reloads the saved documents (balances, payment status and Overdue are worked out by the server)
+  const refreshDocuments = useCallback(async () => {
+    const token = localStorage.getItem('invoicex_token');
+    if (!token) return;
+    try {
+      const res = await fetch('/api/documents', { headers: { 'Authorization': `Bearer ${token}` } });
+      if (res.ok) setDocuments(await res.json());
+    } catch { /* keep the current list */ }
+  }, []);
 
   const deleteDocument = useCallback(async (docId) => {
     const token = localStorage.getItem('invoicex_token');
@@ -653,7 +704,7 @@ export function DocumentProvider({ children }) {
     const token = localStorage.getItem('invoicex_token');
     if (token) {
       try {
-        await fetch('/api/drafts', {
+        const res = await fetch('/api/drafts', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -661,6 +712,13 @@ export function DocumentProvider({ children }) {
           },
           body: JSON.stringify(draft)
         });
+        if (res.status === 413) {
+          // Plan storage is full: the draft stays on this device only. Say so (shown under the top menu).
+          const data = await res.json().catch(() => ({}));
+          setStorageFull(data.error || 'Your storage is full.');
+          return { ok: false, error: data.error };
+        }
+        if (res.ok) setStorageFull(null);
       } catch (err) {
         console.error('Error saving draft to database:', err);
       }
@@ -1005,6 +1063,10 @@ export function DocumentProvider({ children }) {
         setUser,
         documents,
         setDocuments,
+        refreshDocuments,
+        loginSecondStep,
+        storageFull,
+        setStorageFull,
         drafts,
         setDrafts,
         login,

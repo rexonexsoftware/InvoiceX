@@ -18,6 +18,12 @@ import PrivacyPage from './pages/legal/PrivacyPage';
 import RefundPage from './pages/legal/RefundPage';
 import ContactPage from './pages/legal/ContactPage';
 import SharedDocumentPage from './pages/SharedDocumentPage';
+import CustomersPage from './pages/CustomersPage';
+import ProductsPage from './pages/ProductsPage';
+import ReceiptPage from './pages/ReceiptPage';
+import UnsubscribePage from './pages/UnsubscribePage';
+import HelpPage from './pages/HelpPage';
+import BillingInvoicePage from './pages/BillingInvoicePage';
 
 export default function App() {
   return (
@@ -43,6 +49,12 @@ export default function App() {
         <Route path="/refund-policy" element={<RefundPage />} />
         <Route path="/contact" element={<ContactPage />} />
         <Route path="/view/:token" element={<SharedDocumentPage />} />
+        <Route path="/customers" element={<CustomersPage />} />
+        <Route path="/products" element={<ProductsPage />} />
+        <Route path="/receipt/:docId/:paymentId" element={<ReceiptPage />} />
+        <Route path="/unsubscribe" element={<UnsubscribePage />} />
+        <Route path="/help" element={<HelpPage />} />
+        <Route path="/billing-invoice/:paymentId" element={<BillingInvoicePage />} />
       </Routes>
     </Router>
   );

@@ -7,6 +7,11 @@ import A4Page from '../components/A4Page';
 import { canUseTemplate, requiredPlanLabel } from '../utils/planAccess';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import SavedCustomerPicker from '../components/SavedCustomerPicker';
+import ProductNameInput from '../components/ProductNameInput';
+import { useSavedList } from '../utils/savedLists';
+import { GSTIN_STATE_MAP } from '../utils/gstStates';
+import { UPI_ID_RE } from '../utils/upi';
 import { 
   Building, 
   User, 
@@ -25,45 +30,6 @@ import {
   Check,
   ChevronDown
 } from 'lucide-react';
-
-const GSTIN_STATE_MAP = {
-  '01': '01-Jammu & Kashmir',
-  '02': '02-Himachal Pradesh',
-  '03': '03-Punjab',
-  '04': '04-Chandigarh',
-  '05': '05-Uttarakhand',
-  '06': '06-Haryana',
-  '07': '07-Delhi',
-  '08': '08-Rajasthan',
-  '09': '09-Uttar Pradesh',
-  '10': '10-Bihar',
-  '11': '11-Sikkim',
-  '12': '12-Arunachal Pradesh',
-  '13': '13-Nagaland',
-  '14': '14-Manipur',
-  '15': '15-Mizoram',
-  '16': '16-Tripura',
-  '17': '17-Meghalaya',
-  '18': '18-Assam',
-  '19': '19-West Bengal',
-  '20': '20-Jharkhand',
-  '21': '21-Odisha',
-  '22': '22-Chhattisgarh',
-  '23': '23-Madhya Pradesh',
-  '24': '24-Gujarat',
-  '26': '26-Dadra & Nagar Haveli and Daman & Diu',
-  '27': '27-Maharashtra',
-  '29': '29-Karnataka',
-  '30': '30-Goa',
-  '31': '31-Lakshadweep',
-  '32': '32-Kerala',
-  '33': '33-Tamil Nadu',
-  '34': '34-Puducherry',
-  '35': '35-Andaman & Nicobar Islands',
-  '36': '36-Telangana',
-  '37': '37-Andhra Pradesh',
-  '38': '38-Ladakh'
-};
 
 export default function BuilderPage() {
   const { templateId } = useParams();
@@ -95,6 +61,26 @@ export default function BuilderPage() {
     saveCompanyProfile
   } = useDocument();
   const [defaultsSaved, setDefaultsSaved] = useState(null); // null | 'ok' | 'error'
+  const savedProducts = useSavedList('products');
+
+  // Fills a line item from a saved product or service
+  const handlePickProduct = (itemId, product) => {
+    setItems(items.map(item => {
+      if (item.id !== itemId) return item;
+      const qty = Number(item.quantity) || 1;
+      const disc = Number(item.discount) || 0;
+      return {
+        ...item,
+        name: product.name,
+        description: product.description || '',
+        hsnCode: product.hsnCode || '',
+        price: product.price,
+        tax: product.taxRate !== null && product.taxRate !== undefined ? product.taxRate : item.tax,
+        quantity: qty,
+        amount: qty * product.price - disc,
+      };
+    }));
+  };
 
   const handleSaveCompanyDefaults = async () => {
     const ok = await saveCompanyProfile();
@@ -327,6 +313,35 @@ export default function BuilderPage() {
           
           {/* Left Form: Form Inputs wizard */}
           <div className={`bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-sm text-left ${activePane === 'form' ? 'block' : 'hidden lg:block'}`}>
+            {/* GST or non-GST: one switch, visible on every step */}
+            <div className="mb-6 p-4 rounded-2xl border border-slate-200 bg-slate-50/60">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-extrabold text-slate-900">
+                    {details.docType === 'quotation' ? 'Quotation' : details.gstEnabled ? 'GST invoice (Tax Invoice)' : 'Invoice without GST'}
+                  </p>
+                  <p className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                    {details.gstEnabled
+                      ? 'GST per item; CGST + SGST or IGST is worked out from the two states.'
+                      : 'No GST lines. Use this if you are not GST-registered or the sale is outside GST.'}
+                  </p>
+                </div>
+                <div role="radiogroup" aria-label="GST" className="flex bg-white border border-slate-200 rounded-xl p-1 shrink-0">
+                  {[[true, 'With GST'], [false, 'Without GST']].map(([on, label]) => (
+                    <button key={label} type="button" role="radio" aria-checked={!!details.gstEnabled === on}
+                      onClick={() => {
+                        if (!!details.gstEnabled === on) return;
+                        updateDetails('gstEnabled', on);
+                        if (!on) updateDetails('taxPercentage', 0); // no surprise tax on a non-GST invoice
+                      }}
+                      className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${!!details.gstEnabled === on ? 'bg-slate-950 text-white' : 'text-slate-500 hover:text-slate-900'}`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             {step === 1 && (
               <div className="space-y-5 animate-fadeIn">
                 <div className="flex items-end justify-between gap-3 mb-4 pb-2 border-b">
@@ -465,6 +480,37 @@ export default function BuilderPage() {
                   ></textarea>
                 </div>
 
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">UPI ID</label>
+                  <input
+                    type="text"
+                    value={company.upiId || ''}
+                    onChange={(e) => updateCompany('upiId', e.target.value.trim())}
+                    className="w-full text-xs px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-blue bg-slate-50/50"
+                    placeholder="e.g. yourbusiness@okhdfcbank"
+                  />
+                  {company.upiId && !UPI_ID_RE.test(company.upiId) ? (
+                    <p className="text-[11px] text-red-600 mt-1">That UPI ID does not look right. It should look like name@bank.</p>
+                  ) : details.docType === 'quotation' ? (
+                    <p className="text-[11px] text-slate-500 mt-1">Invoices show a UPI QR code for the balance. Quotations do not.</p>
+                  ) : company.upiId ? (
+                    <label className="flex items-center gap-2 mt-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={!details.hideUpiQr}
+                        onChange={(e) => updateDetails('hideUpiQr', !e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Show a UPI QR code on this invoice so the client can scan and pay
+                      {details.currency && !['₹', 'INR'].includes(String(details.currency).trim().toUpperCase()) && (
+                        <span className="text-amber-600">(only for ₹ invoices)</span>
+                      )}
+                    </label>
+                  ) : (
+                    <p className="text-[11px] text-slate-500 mt-1">Add your UPI ID to print a scan-to-pay QR code on invoices.</p>
+                  )}
+                </div>
+
                 {/* Watermark Section setup */}
                 <div className="pt-4 border-t border-slate-100">
                   <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide mb-3 flex items-center gap-1">
@@ -505,6 +551,8 @@ export default function BuilderPage() {
                 <h3 className="text-base font-extrabold text-slate-950 uppercase tracking-wider mb-4 pb-2 border-b">
                   2. Client Information
                 </h3>
+
+                <SavedCustomerPicker />
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
@@ -614,20 +662,6 @@ export default function BuilderPage() {
                   3. Document Details & Line Items
                 </h3>
 
-                {/* GST Toggle Banner */}
-                <div className="sm:col-span-3 flex items-center gap-3 bg-slate-550/5 p-4.5 rounded-2xl border border-slate-200/80">
-                  <input
-                    type="checkbox"
-                    id="gstEnabled"
-                    checked={!!details.gstEnabled}
-                    onChange={(e) => updateDetails('gstEnabled', e.target.checked)}
-                    className="w-4 h-4 rounded text-brand-blue focus:ring-brand-blue/30 cursor-pointer"
-                  />
-                  <label htmlFor="gstEnabled" className="text-xs font-extrabold text-slate-800 uppercase tracking-wide cursor-pointer select-none">
-                    Enable Indian GST Compliance Calculations
-                  </label>
-                </div>
-
                 {/* Doc details section */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-4 border-b border-slate-100">
                   <div>
@@ -719,7 +753,7 @@ export default function BuilderPage() {
 
                   {!details.gstEnabled && (
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Tax Percentage (%)</label>
+                      <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Other tax (%) <span className="normal-case font-semibold text-slate-400">optional</span></label>
                       <input
                         type="number"
                         value={details.taxPercentage}
@@ -781,9 +815,13 @@ export default function BuilderPage() {
                         type="number"
                         value={details.paidAmount || ''}
                         onChange={(e) => updateDetails('paidAmount', e.target.value)}
-                        className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none"
+                        disabled={Number(details.paymentsRecorded) > 0}
+                        className="w-full text-xs px-3 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 focus:outline-none disabled:text-slate-500 disabled:cursor-not-allowed"
                         placeholder="Amount already paid"
                       />
+                      {Number(details.paymentsRecorded) > 0 && (
+                        <p className="text-[10px] font-semibold text-slate-500 mt-1">From {details.paymentsRecorded} recorded payment{Number(details.paymentsRecorded) === 1 ? '' : 's'}. Use Payments on the dashboard to change it.</p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -803,7 +841,7 @@ export default function BuilderPage() {
                     </button>
                   </div>
 
-                  <div className="space-y-3.5 max-h-[300px] overflow-y-auto pr-1">
+                  <div className="space-y-3.5">
                     {items.map((item, idx) => (
                       <div
                         key={item.id}
@@ -819,12 +857,14 @@ export default function BuilderPage() {
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div className="sm:col-span-2">
                             <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Item Name</label>
-                            <input
-                              type="text"
-                              value={item.name}
-                              onChange={(e) => handleItemChange(item.id, 'name', e.target.value)}
-                              className="w-full text-xs px-3 py-1.5 border border-slate-200 bg-white rounded-lg focus:outline-none"
-                              placeholder="e.g. Design Services"
+                            <ProductNameInput
+                              item={item}
+                              products={savedProducts.items}
+                              currency={details.currency}
+                              gstEnabled={!!details.gstEnabled}
+                              onChange={(value) => handleItemChange(item.id, 'name', value)}
+                              onPick={(product) => handlePickProduct(item.id, product)}
+                              onSaved={savedProducts.reload}
                             />
                           </div>
                           <div>

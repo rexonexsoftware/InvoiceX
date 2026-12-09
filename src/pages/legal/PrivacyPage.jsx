@@ -56,7 +56,7 @@ export default function PrivacyPage() {
       </Section>
 
       <Section title="6. How long we keep it">
-        <p>We keep your account data and documents while your account is open. When you ask us to delete your account, we delete your documents and personal data, except payment records, which we keep for as long as tax and accounting laws require.</p>
+        <p>We keep your account data and documents while your account is open. When you delete your account (or ask us to), we delete your documents and personal data straight away, except records of plan payments and their GST invoices, which we keep for as long as tax and accounting laws require.</p>
       </Section>
 
       <Section title="7. Security">
@@ -66,9 +66,9 @@ export default function PrivacyPage() {
       <Section title="8. Your rights">
         <p>Under the Digital Personal Data Protection Act, 2023, you can ask us to:</p>
         <ul>
-          <li>tell you what personal data we hold about you and how it is used;</li>
+          <li>tell you what personal data we hold about you and how it is used (you can also download a copy of all of it yourself from Account → Your data);</li>
           <li>correct or update it (most details can be changed in your Account page);</li>
-          <li>delete your account and personal data;</li>
+          <li>delete your account and personal data (you can do this yourself from Account → Your data);</li>
           <li>withdraw consent you have given, for example to newsletters;</li>
           <li>nominate someone to exercise these rights for you.</li>
         </ul>
